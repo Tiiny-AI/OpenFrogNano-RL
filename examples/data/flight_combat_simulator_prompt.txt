@@ -1,0 +1,11 @@
+Design and create flight combat simulator game. The game must feature 3d graphics in any style you choose.
+
+A Start Screen that allows the user to select the plane they will use. The user may select from three potential options as follows: A fighter Jet, A Propeller Plane, An option of your choosing.
+
+Each Plane must have realistic limitations on its performance, which should also be displayed graphically on the plane selection screen.
+
+Once the plane is selected and the game started, there will be a dynamic number of opposing planes the user can engage in a dogfight with. There MUST be visible ammunition traces, as well as functional damage implementation for both enemy and player planes.
+
+If the player defeats all enemy planes in a round, the level repeats with increased difficulty. If the player loses, the plane they are in becomes uncontrollable and falls to the ground, returning them to the home screen following a 2 second black screen.
+
+You may use any library for this implementation, but it must be contained within a single script, and be able to be opened and played in the chrome browser.

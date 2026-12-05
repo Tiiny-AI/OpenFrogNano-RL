@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# OpenFrogNano Loop RL — Round 0 (64K context, 75 turns)
+# Starts from Qwen/Qwen3.5-4B on curated seed SWE tasks using Binary-TV DPPO.
+set -euo pipefail
+
+MODEL_PATH="${MODEL_PATH:-Qwen/Qwen3.5-4B}"
+TRAIN_DATASET="${TRAIN_DATASET:?Set TRAIN_DATASET to your Round 0 parquet/jsonl prompt dataset}"
+EVAL_DATASET="${EVAL_DATASET:-}"
+OUT_DIR="${OUT_DIR:-./runs/openfrognano-round0}"
+AGENT_PATH="${AGENT_PATH:-examples/python/agents/hermes_swe_rebench.py}"
+
+# Cluster layout defaults (adjust to your Ray cluster; e.g. 1 training node + 3 rollout nodes):
+#   Training: 8 GPUs (FSDP2 + CP=2)
+#   Rollout:  12 vLLM engines x TP=2 = 24 GPUs
+ACTOR_NUM_NODES="${ACTOR_NUM_NODES:-1}"
+ACTOR_GPUS_PER_NODE="${ACTOR_GPUS_PER_NODE:-8}"
+VLLM_NUM_ENGINES="${VLLM_NUM_ENGINES:-12}"
+VLLM_TP_SIZE="${VLLM_TP_SIZE:-2}"
+FSDP_CP_SIZE="${FSDP_CP_SIZE:-2}"
+MAX_STEPS="${MAX_STEPS:-120}"
+
+EVAL_ARGS=()
+if [[ -n "${EVAL_DATASET}" ]]; then
+  EVAL_ARGS+=(
+    --eval.dataset "${EVAL_DATASET}"
+    --eval.steps 20
+    --eval.eval_at_start
+    --eval.eval_at_end
+    --eval.pass_k 3
+    --eval.avg_k 3
+    --eval.max_len 131072
+    --eval.max_turns 150
+    --eval.presence_penalty 0.0
+  )
+fi
+
+python -u -m molt.cli.train_rl_ray \
+  --actor.model_name_or_path "${MODEL_PATH}" \
+  --actor.num_nodes "${ACTOR_NUM_NODES}" \
+  --actor.num_gpus_per_node "${ACTOR_GPUS_PER_NODE}" \
+  --actor.gradient_checkpoint full \
+  --actor.loss_mode dppo \
+  --actor.dppo.delta 0.2 \
+  --actor.dppo.clip_ratio_c 3.0 \
+  --actor.optim adam \
+  --actor.adam.lr 1e-6 \
+  --actor.lr_scheduler constant \
+  --actor.lr_warmup_ratio 0 \
+  --actor.max_norm 1.0 \
+  --algo.frognano.enable \
+  --algo.frognano.zero_reward_on_truncation \
+  --algo.advantage.estimator grpo \
+  --algo.advantage.grpo_epsilon 1e-6 \
+  --algo.advantage.is_correction_level off \
+  --algo.kl.init_coef 0 \
+  --data.prompt_dataset "${TRAIN_DATASET}" \
+  --data.max_len 65536 \
+  --fsdp.tp_size 1 \
+  --fsdp.cp_size "${FSDP_CP_SIZE}" \
+  --fsdp.ep_size 1 \
+  --fsdp.attn_implementation sdpa \
+  --fsdp.param_dtype bf16 \
+  --fsdp.master_param_dtype fp32 \
+  --fsdp.reduce_dtype fp32 \
+  --fsdp.adam_state_dtype fp32 \
+  --fsdp.offload none \
+  --rollout.batch_size 32 \
+  --rollout.n_samples_per_prompt 8 \
+  --rollout.temperature 1.0 \
+  --rollout.top_p 1.0 \
+  --rollout.presence_penalty 0.0 \
+  --rollout.max_turns 75 \
+  --vllm.num_engines "${VLLM_NUM_ENGINES}" \
+  --vllm.tensor_parallel_size "${VLLM_TP_SIZE}" \
+  --vllm.enable_prefix_caching \
+  --train.agent_path "${AGENT_PATH}" \
+  --train.max_epochs 1 \
+  --train.continuous_prompt_stream \
+  --train.max_steps "${MAX_STEPS}" \
+  --ckpt.path "${OUT_DIR}/state" \
+  --ckpt.output_dir "${OUT_DIR}/hf" \
+  --ckpt.save_steps 20 \
+  --ckpt.hf_save_steps 20 \
+  "${EVAL_ARGS[@]}" \
+  "$@"

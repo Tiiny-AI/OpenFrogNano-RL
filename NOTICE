@@ -1,0 +1,20 @@
+OpenFrogNano-RL
+Copyright (c) 2026, Tiiny AI. All rights reserved.
+
+This repository is a modified derivative work of Molt
+(Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES, licensed under the
+Apache License, Version 2.0), adding OpenFrogNano Binary-TV DPPO and Loop RL
+multi-turn SWE rollout and evaluation workflows.
+
+--- Upstream Notices ---
+
+Molt
+Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+This project is a derivative work of OpenRLHF
+(https://github.com/OpenRLHF/OpenRLHF),
+Copyright (c) OpenRLHF contributors,
+licensed under the Apache License, Version 2.0.
+
+Additional third-party code included in this repository and the licenses of
+third-party dependencies are listed in THIRD_PARTY_NOTICES.md.
