@@ -18,12 +18,16 @@ OpenFrogNano-RL builds on an FSDP2 + Ray + vLLM architecture and adds the core a
 
 ## Results Summary (OpenFrogNano-4B)
 
-Trained purely from `Qwen/Qwen3.5-4B` (no distilled SFT warm-start, ~5,330 H20 GPU-hours total across 3 Loop RL rounds):
+Trained purely from `Qwen/Qwen3.5-4B` across 3 Loop RL rounds on 794 TaskPilot-synthesized Python tasks (zero SFT distillation, 370 optimizer steps, ~5,330 H20 GPU-hours end-to-end):
 
-| Model | Params | SWE-bench Verified (`avg@3`) | SWE-bench Verified (`pass@3`) |
+| Model | Params | SWE-bench Verified (`avg@3` / `pass@3`) | SWE-bench Pro V2 (`avg@3` / `pass@3`) |
 | :--- | :---: | :---: | :---: |
-| `Qwen/Qwen3.5-4B` (Base) | 4B | 10.9% | 17.6% |
-| **OpenFrogNano-4B** | **4B** | **51.4%** | **59.4%** |
+| `Qwen/Qwen3.5-4B` (Base) | 4B | 40.73% / 56.6% | 31.93% / 46.9% |
+| `Tiiny/OpenFrogNano-4B-Round0` (`step100`) | 4B | 51.41% / — | — |
+| `Tiiny/OpenFrogNano-4B-Round1` (`step200`) | 4B | 57.61% / — | — |
+| **`Tiiny/OpenFrogNano-4B`** (`Round 2 step70`) | **4B** | **61.33% / 71.80%** | **51.61% / 66.82%** |
+
+*(All evaluations run under the same Hermes-based harness with Qwen3.5's native tool-calling format, 128K context, 150 turns, 3 seeds; 500 tasks on SWE-bench Verified and 642 tasks on SWE-bench Pro V2.)*
 
 ---
 

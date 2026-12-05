@@ -4,11 +4,11 @@ This directory provides the exact training recipes used to train **OpenFrogNano-
 
 ## Schedule Overview
 
-| Round | Starting Checkpoint | Training Tasks | Context (`max_len`) | Max Turns | FSDP CP | Loss & Hyperparameters |
-| :--- | :--- | :--- | :---: | :---: | :---: | :--- |
-| **Round 0** | `Qwen/Qwen3.5-4B` | Curated seed SWE tasks (`round0`) | 65,536 (64K) | 75 | 2 | Binary-TV DPPO ($\delta=0.2, C=3.0$), GRPO, $B=32 \times 8$, `lr=1e-6`, `presence_penalty=0.0`, strict `0.0` truncation reward |
-| **Round 1** | Round 0 HF checkpoint | Round 1 TaskPilot tasks (calibrated on Round 0 policy) | 65,536 (64K) | 75 | 2 | Same |
-| **Round 2** | Round 1 HF checkpoint | Round 2 TaskPilot tasks (calibrated on Round 1 policy) | 98,304 (96K) | 150 | 4 | Same |
+| Round | Starting Checkpoint | Training Tasks | Context (`max_len`) | Max Turns | Optimizer Steps | FSDP CP | Loss & Hyperparameters |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| **Round 0** | `Qwen/Qwen3.5-4B` | 194 TaskPilot tasks (`round0`) | 65,536 (64K) | 75 | 100 | 2 | Binary-TV DPPO ($\delta=0.2, C=3.0$), GRPO, $B=32 \times 8$, `lr=1e-6`, `presence_penalty=0.0`, strict `0.0` truncation reward |
+| **Round 1** | `Tiiny/OpenFrogNano-4B-Round0` | 300 Round 1 TaskPilot tasks (calibrated on Round 0 policy) | 65,536 (64K) | 75 | 200 | 2 | Same |
+| **Round 2** | `Tiiny/OpenFrogNano-4B-Round1` | 300 Round 2 TaskPilot tasks (calibrated on Round 1 policy) | 98,304 (96K) | 150 | 70 | 4 | Same |
 
 ## Required External Services
 

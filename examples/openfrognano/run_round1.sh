@@ -6,7 +6,7 @@ set -euo pipefail
 MODEL_PATH="${MODEL_PATH:?Set MODEL_PATH to the Round 0 exported HF checkpoint}"
 TRAIN_DATASET="${TRAIN_DATASET:?Set TRAIN_DATASET to your Round 1 TaskPilot parquet/jsonl dataset}"
 OUT_DIR="${OUT_DIR:-./runs/openfrognano-round1}"
-MAX_STEPS="${MAX_STEPS:-120}"
+MAX_STEPS="${MAX_STEPS:-200}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 exec env \
