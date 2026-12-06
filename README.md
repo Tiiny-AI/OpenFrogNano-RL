@@ -1,7 +1,7 @@
 # OpenFrogNano-RL
 
 [![Model](https://img.shields.io/badge/HuggingFace-Tiiny%2FOpenFrogNano--4B-yellow)](https://huggingface.co/Tiiny/OpenFrogNano-4B)
-[![Dataset](https://img.shields.io/badge/Dataset-Tiiny%2FOpenFrogNano--TaskPilot--Data-blue)](https://huggingface.co/datasets/Tiiny/OpenFrogNano-TaskPilot-Data)
+[![Dataset](https://img.shields.io/badge/Dataset-Tiiny%2FOpenFrogNano--Tasks-blue)](https://huggingface.co/datasets/Tiiny/OpenFrogNano-Tasks)
 [![License](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
 
 **OpenFrogNano-RL** is the multi-turn agentic reinforcement learning and SFT training engine used to train **OpenFrogNano-4B**, a 4B-parameter open-source coding agent built on `Qwen/Qwen3.5-4B` via **Loop RL** (*OpenFrogNano: Training 4B Coding Agents via Loop RL*, Tiiny AI).
