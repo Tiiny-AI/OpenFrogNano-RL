@@ -19,6 +19,8 @@ VLLM_TP_SIZE="${VLLM_TP_SIZE:-2}"
 FSDP_CP_SIZE="${FSDP_CP_SIZE:-2}"
 MAX_STEPS="${MAX_STEPS:-100}"
 
+export HERMES_TRAJECTORY_MAX_TURNS="${HERMES_TRAJECTORY_MAX_TURNS:-75}"
+
 EVAL_ARGS=()
 if [[ -n "${EVAL_DATASET}" ]]; then
   EVAL_ARGS+=(
@@ -34,7 +36,7 @@ if [[ -n "${EVAL_DATASET}" ]]; then
   )
 fi
 
-python -u -m molt.cli.train_rl_ray \
+"${PYTHON:-python}" -u -m molt.cli.train_rl_ray \
   --actor.model_name_or_path "${MODEL_PATH}" \
   --actor.num_nodes "${ACTOR_NUM_NODES}" \
   --actor.num_gpus_per_node "${ACTOR_GPUS_PER_NODE}" \
@@ -54,6 +56,9 @@ python -u -m molt.cli.train_rl_ray \
   --algo.advantage.is_correction_level off \
   --algo.kl.init_coef 0 \
   --data.prompt_dataset "${TRAIN_DATASET}" \
+  --data.input_key prompt \
+  --data.label_key task \
+  --data.apply_chat_template \
   --data.max_len 65536 \
   --fsdp.tp_size 1 \
   --fsdp.cp_size "${FSDP_CP_SIZE}" \
@@ -67,9 +72,9 @@ python -u -m molt.cli.train_rl_ray \
   --rollout.batch_size 32 \
   --rollout.n_samples_per_prompt 8 \
   --rollout.temperature 1.0 \
+  --rollout.max_new_tokens 8192 \
   --rollout.top_p 1.0 \
   --rollout.presence_penalty 0.0 \
-  --rollout.max_turns 75 \
   --vllm.num_engines "${VLLM_NUM_ENGINES}" \
   --vllm.tensor_parallel_size "${VLLM_TP_SIZE}" \
   --vllm.enable_prefix_caching \

@@ -72,19 +72,19 @@ See [examples/openfrognano/README.md](examples/openfrognano/README.md) for full 
 ```bash
 # Round 0: Qwen/Qwen3.5-4B, 64K context, 75 turns, Binary-TV DPPO
 MODEL_PATH="Qwen/Qwen3.5-4B" \
-TRAIN_DATASET="/path/to/round0.parquet" \
+TRAIN_DATASET="/path/to/round0.jsonl" \
 OUT_DIR="./runs/openfrognano-round0" \
 bash examples/openfrognano/run_round0.sh
 
 # Round 1: Round 0 checkpoint on Round 1 TaskPilot tasks (64K context, 75 turns)
-MODEL_PATH="./runs/openfrognano-round0/hf/final" \
-TRAIN_DATASET="/path/to/round1.parquet" \
+MODEL_PATH="./runs/openfrognano-round0/hf" \
+TRAIN_DATASET="/path/to/round1.jsonl" \
 OUT_DIR="./runs/openfrognano-round1" \
 bash examples/openfrognano/run_round1.sh
 
 # Round 2: Round 1 checkpoint on Round 2 TaskPilot tasks (96K context, 150 turns, CP=4)
-MODEL_PATH="./runs/openfrognano-round1/hf/final" \
-TRAIN_DATASET="/path/to/round2.parquet" \
+MODEL_PATH="./runs/openfrognano-round1/hf" \
+TRAIN_DATASET="/path/to/round2.jsonl" \
 OUT_DIR="./runs/openfrognano-round2" \
 bash examples/openfrognano/run_round2.sh
 ```

@@ -1,6 +1,6 @@
 # OpenFrogNano 3-Round Loop RL Recipes
 
-This directory provides the exact training recipes used to train **OpenFrogNano-4B** (from `Qwen/Qwen3.5-4B`) across three Loop RL rounds.
+This directory provides launch recipes for **OpenFrogNano-4B** (from `Qwen/Qwen3.5-4B`) across three Loop RL rounds.
 
 ## Schedule Overview
 
@@ -20,6 +20,8 @@ Multi-turn coding rollouts (`examples/python/agents/hermes_swe_rebench.py`) inte
 - `SYNTHESISED_GRADER_URL`: HTTP grading service for TaskPilot tasks (bundled in `OpenFrogNano-TaskPilot`).
 - `SWE_REWARD_SERVER_URL` / `SWE_TRAIN_REWARD_SERVER_URL`: HTTP scoring services for SWE-bench Verified / SWE-rebench.
 
+The adapter consumes solver records with a `prompt` string and a `task` object. For synthetic tasks, `SYNTHESISED_TASKS_ROOT` contains the matching `train.jsonl` and per-task grading files. The flat release Parquet must be materialized into that form with verified source image digests before use.
+
 ## Running a Round
 
 1. Start a Ray cluster spanning your training and rollout nodes (for example, 1 training node with 8 GPUs and 3 rollout nodes with 24 GPUs).
@@ -27,8 +29,8 @@ Multi-turn coding rollouts (`examples/python/agents/hermes_swe_rebench.py`) inte
 
 ```bash
 export MODEL_PATH="Qwen/Qwen3.5-4B"
-export TRAIN_DATASET="/path/to/openfrognano_round0.parquet"
-export EVAL_DATASET="/path/to/swebench_verified.parquet"   # optional
+export TRAIN_DATASET="/path/to/round0/train.jsonl"
+export EVAL_DATASET="/path/to/verified/eval.jsonl"   # optional
 export OUT_DIR="./runs/openfrognano-round0"
 
 bash examples/openfrognano/run_round0.sh

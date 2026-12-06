@@ -14,9 +14,9 @@ exec env \
   MODEL_PATH="${MODEL_PATH}" \
   TRAIN_DATASET="${TRAIN_DATASET}" \
   OUT_DIR="${OUT_DIR}" \
+  HERMES_TRAJECTORY_MAX_TURNS="${HERMES_TRAJECTORY_MAX_TURNS:-150}" \
   FSDP_CP_SIZE="${FSDP_CP_SIZE}" \
   MAX_STEPS="${MAX_STEPS}" \
   "${SCRIPT_DIR}/run_round0.sh" \
   --data.max_len 98304 \
-  --rollout.max_turns 150 \
   "$@"
