@@ -65,6 +65,8 @@ For multi-turn SWE task synthesis, containerized grading (`swe_grader`), and san
 
 ---
 
+For a dedicated Hermes evaluation host, install the matching OpenFrogNano-Hermes checkout (0.2.0 or later) and the RL package. The optional `hermes` extra declares this dependency. The eval service wraps `trajectory_server.service` and waits for the cancelled episode and its Docker cleanup before acknowledging cancellation.
+
 ## Quickstart: Reproducing OpenFrogNano Loop RL
 
 See [examples/openfrognano/README.md](examples/openfrognano/README.md) for full details on launching the 3-round schedule:

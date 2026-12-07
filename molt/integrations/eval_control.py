@@ -88,11 +88,12 @@ def install_hermes_control(module, *, terminal=None):
     if getattr(module, '_molt_eval_control_installed', False):
         raise RuntimeError('Eval control already installed')
     if terminal is None:
-        from tools import terminal_tool as terminal
+        from sandbox import session as terminal
     requests = Requests()
-    original_run = module._run_rollouts
-    original_register = module._register_task_environment
-    original_tool = module.handle_function_call
+    service = module.service
+    original_run = service.run_rollouts
+    original_register = service.register_task
+    original_tool = service.dispatch_tool
     original_cleanup = terminal.cleanup_vm
     by_task = {}
 
@@ -157,10 +158,10 @@ def install_hermes_control(module, *, terminal=None):
             # A later empty lookup cannot erase a previous cleanup failure.
             raise RuntimeError(record['cleanup_error'])
 
-    module._run_rollouts, module._register_task_environment = run, register
-    module.handle_function_call = tool
+    service.run_rollouts, service.register_task = run, register
+    service.dispatch_tool = tool
     terminal.cleanup_vm = cleanup
-    _install_http(module, module._TrajectoryRequestHandler, requests, cancel, send_name='_send_json')
+    _install_http(module, service.request_handler, requests, cancel, send_name='_send_json')
     return requests
 
 
