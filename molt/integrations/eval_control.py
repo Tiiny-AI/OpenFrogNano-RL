@@ -2,7 +2,7 @@
 
 Install in a NEW service process, after the existing service-specific setup:
 ``install_hermes_control(trajectory_server)`` or
-``install_scorer_control(swe_reward_server)``. No global Docker/Ray cleanup.
+``install_scorer_control(swe_grader.benchmark.server)``. No global Docker/Ray cleanup.
 Unmarked training requests keep their existing code path.
 """
 import json

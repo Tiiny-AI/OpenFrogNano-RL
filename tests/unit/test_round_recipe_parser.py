@@ -12,8 +12,8 @@ import pytest
 RL = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("round_num,length,turns,steps,cp", [(0, 65536, 75, 100, 2), (1, 65536, 75, 200, 2),
-                                                            (2, 98304, 150, 70, 4)])
+@pytest.mark.parametrize("round_num,length,turns,steps,cp", [(0, 65536, 75, 100, 1), (1, 65536, 75, 200, 1),
+                                                            (2, 98304, 150, 70, 1)])
 def test_round_and_async_worker_parse_matching_eval_config(tmp_path, round_num, length, turns, steps, cp):
     from molt.cli import train_rl_ray
     assert Path(train_rl_ray.__file__).resolve().is_relative_to(RL)
@@ -36,6 +36,9 @@ def test_round_and_async_worker_parse_matching_eval_config(tmp_path, round_num, 
     producers = []
     def validated(args):
         producers.append(args)
+        assert (args.fsdp.tp_size, args.fsdp.ep_size, args.fsdp.pp_size) == (1, 1, 1)
+        assert args.fsdp.activation_offload == (round_num == 2)
+        assert args.actor.gradient_checkpoint == "full"
         assert (args.data.max_len, args.train.max_steps, args.fsdp.cp_size) == (length, steps, cp)
         assert (args.data.input_key, args.data.label_key) == ("prompt", "task")
         assert args.parallel_startup and args.eval.execution == "async"

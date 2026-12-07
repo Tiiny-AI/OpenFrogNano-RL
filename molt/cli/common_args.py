@@ -20,6 +20,7 @@ adds a flag and the SFT launcher silently keeps a stale default — exactly the
 ``--adam.lr`` vs ``--actor.adam.lr`` default skew this module now pins down.
 """
 
+from argparse import BooleanOptionalAction
 from datetime import datetime
 
 
@@ -31,10 +32,10 @@ def add_fsdp_args(parser) -> None:
     parser.add_argument("--fsdp.pp_size", type=int, default=1, help="Pipeline parallel size")
     parser.add_argument(
         "--fsdp.activation_offload",
-        action="store_true",
+        action=BooleanOptionalAction,
         default=False,
         help="Asynchronously offload submodule full-AC inputs with backward prefetch. "
-        "Requires matching AutoModel source, eager TP/CP/EP/PP=1. Last site of each module name stays on GPU.",
+        "Requires eager execution with TP/CP/EP/PP=1. Last site of each module name stays on GPU.",
     )
     parser.add_argument(
         "--fsdp.sequence_parallel",

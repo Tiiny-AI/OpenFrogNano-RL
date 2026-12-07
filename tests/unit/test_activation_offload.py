@@ -51,6 +51,27 @@ def test_offload_reports_no_checkpoint_sites_and_default_does_not_require_new_ap
         BaseModel(Model(), activation_checkpointing=True, activation_offload=True)
 
 
+def test_fsdp_subclass_uses_registered_qwen_decoder_layers():
+    from torch.distributed.fsdp import FSDPModule
+    from molt.trainer.fsdp.activation_offloading import language_decoder_layers
+
+    class Qwen3_5ForConditionalGeneration(nn.Module):
+        pass
+
+    class WrappedQwen(FSDPModule, Qwen3_5ForConditionalGeneration):
+        pass
+
+    model = Qwen3_5ForConditionalGeneration()
+    model.__class__ = WrappedQwen  # fully_shard changes the class of the existing instance.
+    model.model = nn.Module()
+    model.model.visual = nn.Module()
+    model.model.visual.blocks = nn.ModuleList([nn.Identity(), nn.Identity()])
+    model.model.language_model = nn.Module()
+    decoder = nn.Identity()
+    model.model.language_model.layers = nn.ModuleList([decoder])
+    assert language_decoder_layers(model) == [decoder]
+
+
 def test_actor_real_logprob_forward_backward_with_offloaded_keyword_inputs():
     import copy
 
@@ -92,7 +113,7 @@ def test_actor_real_logprob_forward_backward_with_offloaded_keyword_inputs():
     actor = Actor(model, activation_checkpointing=True, activation_offload=True)
     baseline = Actor(reference, activation_checkpointing=True)
     # Tiny tensors exercise the exact production hooks without large allocations.
-    from nemo_automodel.components.distributed.activation_offloading import ActivationOffloadConfig
+    from molt.trainer.fsdp.activation_offloading import ActivationOffloadConfig
 
     actor._activation_offloader.config = ActivationOffloadConfig(min_tensor_numel=0)
     tokens = torch.randint(0, 17, (2, 6))

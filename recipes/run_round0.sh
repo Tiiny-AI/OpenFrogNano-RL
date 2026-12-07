@@ -11,13 +11,13 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 AGENT_PATH="${AGENT_PATH:-$REPO_ROOT/molt/agents/hermes_swe_rebench.py}"
 
 # Cluster layout defaults (adjust to your Ray cluster; e.g. 1 training node + 3 rollout nodes):
-#   Training: 8 GPUs (FSDP2 + CP=2)
+#   Training: 8 GPUs, all in one FSDP2 data-parallel shard group (CP=1)
 #   Rollout:  12 vLLM engines x TP=2 = 24 GPUs
 ACTOR_NUM_NODES="${ACTOR_NUM_NODES:-1}"
 ACTOR_GPUS_PER_NODE="${ACTOR_GPUS_PER_NODE:-8}"
 VLLM_NUM_ENGINES="${VLLM_NUM_ENGINES:-12}"
 VLLM_TP_SIZE="${VLLM_TP_SIZE:-2}"
-FSDP_CP_SIZE="${FSDP_CP_SIZE:-2}"
+FSDP_CP_SIZE="${FSDP_CP_SIZE:-1}"
 MAX_STEPS="${MAX_STEPS:-100}"
 
 export HERMES_TRAJECTORY_MAX_TURNS="${HERMES_TRAJECTORY_MAX_TURNS:-75}"

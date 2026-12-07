@@ -6,7 +6,11 @@ set -euo pipefail
 MODEL_PATH="${MODEL_PATH:?Set MODEL_PATH to the Round 1 exported HF checkpoint}"
 TRAIN_DATASET="${TRAIN_DATASET:?Set TRAIN_DATASET to your Round 2 TaskPilot parquet/jsonl dataset}"
 OUT_DIR="${OUT_DIR:-./runs/openfrognano-round2}"
-FSDP_CP_SIZE="${FSDP_CP_SIZE:-4}"
+FSDP_CP_SIZE="${FSDP_CP_SIZE:-1}"
+OFFLOAD_ARGS=()
+if [[ "$FSDP_CP_SIZE" == 1 ]]; then
+  OFFLOAD_ARGS+=(--fsdp.activation_offload)
+fi
 MAX_STEPS="${MAX_STEPS:-70}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,5 +22,6 @@ exec env \
   FSDP_CP_SIZE="${FSDP_CP_SIZE}" \
   MAX_STEPS="${MAX_STEPS}" \
   "${SCRIPT_DIR}/run_round0.sh" \
+  "${OFFLOAD_ARGS[@]}" \
   --data.max_len 98304 \
   "$@"

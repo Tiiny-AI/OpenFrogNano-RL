@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize("round_id,steps,context,turns,cp", [
-    (0, 100, 65536, 75, 2),
-    (1, 200, 65536, 75, 2),
-    (2, 70, 98304, 150, 4),
+    (0, 100, 65536, 75, 1),
+    (1, 200, 65536, 75, 1),
+    (2, 70, 98304, 150, 1),
 ])
 def test_round_from_another_directory(tmp_path, round_id, steps, context, turns, cp):
     capture = tmp_path / "capture"
@@ -38,6 +38,7 @@ def test_round_from_another_directory(tmp_path, round_id, steps, context, turns,
     assert int(options["--train.max_steps"]) == steps
     assert int(options["--data.max_len"]) == context
     assert int(options["--fsdp.cp_size"]) == cp
+    assert ("--fsdp.activation_offload" in args) == (round_id == 2)
     assert int(actual_turns) == turns
     assert "--parallel-startup" in args and options["--eval.execution"] == "async"
     assert options["--eval.dataset"] == "eval.jsonl" and "--eval.eval_at_start" in args

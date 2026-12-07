@@ -298,7 +298,6 @@ class BaseModel(nn.Module):
         self.cp_size = cp_mesh.size() if cp_mesh is not None else 1
         self.tp_size = tp_mesh.size() if tp_mesh is not None else 1
         self._activation_offloader = None
-        self._activation_offload_config = None
         if activation_offload:
             if resolve_ac_mode(activation_checkpointing) is not True:
                 raise ValueError("Activation offload requires full submodule activation checkpointing")
@@ -307,14 +306,6 @@ class BaseModel(nn.Module):
                 raise ValueError("Activation offload currently requires TP/CP/EP/PP=1")
             if getattr(distributed_config, "enable_compile", False):
                 raise ValueError("Activation offload currently requires eager execution")
-            try:
-                from nemo_automodel.components.distributed.activation_offloading import ActivationOffloadConfig
-            except ImportError as exc:
-                raise RuntimeError(
-                    "--fsdp.activation_offload requires the matching AutoModel checkout; "
-                    "select it with MOLT_AUTOMODEL before sourcing molt-env.sh"
-                ) from exc
-            self._activation_offload_config = ActivationOffloadConfig()
 
         if not isinstance(pretrain_or_model, str):
             self.model = pretrain_or_model
@@ -613,12 +604,9 @@ class BaseModel(nn.Module):
 
     def _enable_activation_offload(self):
         """Attach to existing language submodule checkpoints after model/FSDP construction."""
-        from nemo_automodel.components.distributed.parallelizer import get_model_layer_groups
+        from molt.trainer.fsdp.activation_offloading import ActivationOffloadConfig, language_decoder_layers
 
-        groups = get_model_layer_groups(self.model)
-        if "language" not in groups:
-            raise ValueError("Activation offload requires an explicit language decoder layer group")
-        self._activation_offloader = self._activation_offload_config.build(layers=groups["language"])
+        self._activation_offloader = ActivationOffloadConfig().build(layers=language_decoder_layers(self.model))
 
     def _restore_full_sequence(self, t, *, cp_forward, batch, seqlen, indices):
         """Map a per-token tensor back onto the full ``[B, seqlen]`` axis.

@@ -11,7 +11,7 @@ The official recipes use FSDP2 for training, Ray for distributed execution and v
 - **Binary-TV DPPO (Divergence Proximal Policy Optimization)** with GRPO group-relative advantages ($\delta = 0.2$, $C = 3.0$, $\epsilon = 10^{-6}$), zero KL penalty, zero entropy bonus, and zero-variance group filtering.
 - **Strict truncation-aware reward shaping** (giving `0.0` reward to budget-truncated rollouts, including passing patches, to eliminate length/truncation collapse).
 - **Long-horizon multi-turn coding rollouts** (64K → 96K context, 75 → 150 turns) over containerized SWE repositories via Ray actor pools and `vllm-router` consistent hashing.
-- **FSDP2 + Context Parallelism (`cp_size=2/4`) + chunked fused LM-head log-probs** for memory-efficient 64K–128K BF16/FP32 training without materializing full vocabulary logits.
+- **FSDP2 across all training GPUs (CP=1), activation offload in Round 2 and chunked fused LM-head log-probs** for memory-efficient 64K–128K BF16/FP32 training without materializing full vocabulary logits.
 - **Continuous prompt streaming & async evaluation** with decoupled HF checkpoint export cadence and full DCP resume support.
 
 ---
@@ -86,7 +86,7 @@ TRAIN_DATASET="/path/to/round1.jsonl" \
 OUT_DIR="./runs/openfrognano-round1" \
 bash recipes/run_round1.sh
 
-# Round 2: Round 1 checkpoint on Round 2 TaskPilot tasks (96K context, 150 turns, CP=4)
+# Round 2: Round 1 checkpoint on Round 2 TaskPilot tasks (96K context, 150 turns, CP=1 with activation offload)
 MODEL_PATH="./runs/openfrognano-round1/hf" \
 TRAIN_DATASET="/path/to/round2.jsonl" \
 OUT_DIR="./runs/openfrognano-round2" \
