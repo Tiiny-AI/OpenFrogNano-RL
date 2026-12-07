@@ -28,7 +28,7 @@ case "$EVAL_EXECUTION" in
   async|sync)
     : "${EVAL_DATASET:?Set EVAL_DATASET for evaluation, or set EVAL_EXECUTION=off}"
     EVAL_ARGS=(--eval.execution "$EVAL_EXECUTION" --eval.dataset "$EVAL_DATASET"
-      --eval.steps 20 --eval.eval_at_start --eval.pass_k 3 --eval.avg_k 3
+      --eval.steps 10 --eval.temperature 0.6 --eval.eval_at_start --eval.pass_k 3 --eval.avg_k 3
       --eval.max_len 131072 --eval.max_turns 150 --eval.presence_penalty 0.0)
     if [[ "$EVAL_EXECUTION" == async ]]; then
       EVAL_ARGS+=(--eval.async_dir "$OUT_DIR/async-eval" --train.colocate_fsdp_models
@@ -74,7 +74,7 @@ esac
   --fsdp.tp_size 1 \
   --fsdp.cp_size "${FSDP_CP_SIZE}" \
   --fsdp.ep_size 1 \
-  --fsdp.attn_implementation sdpa \
+  --fsdp.attn_implementation "${FSDP_ATTN_IMPLEMENTATION:-te}" \
   --fsdp.param_dtype bf16 \
   --fsdp.master_param_dtype fp32 \
   --fsdp.reduce_dtype fp32 \
@@ -90,6 +90,8 @@ esac
   --vllm.tensor_parallel_size "${VLLM_TP_SIZE}" \
   --vllm.enable_prefix_caching \
   --train.agent_path "${AGENT_PATH}" \
+  --train.force_on_policy \
+  --train.partial_rollout_enable \
   --train.max_epochs 1 \
   --train.continuous_prompt_stream \
   --train.max_steps "${MAX_STEPS}" \

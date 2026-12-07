@@ -30,6 +30,7 @@ def test_round_and_async_worker_parse_matching_eval_config(tmp_path, round_num, 
     env = {**os.environ, "PYTHON": str(capture), "MODEL_PATH": str(model), "TRAIN_DATASET": "train.jsonl",
            "EVAL_DATASET": "eval.jsonl", "OUT_DIR": str(tmp_path / "run")}
     env.pop("HERMES_TRAJECTORY_MAX_TURNS", None)
+    env.pop("FSDP_ATTN_IMPLEMENTATION", None)
     cmd = RL / f"recipes/run_round{round_num}.sh"
     argv, actual_turns = json.loads(subprocess.check_output([cmd], cwd=RL, env=env))
     assert argv[:3] == ["-u", "-m", "molt.cli.train_rl_ray"] and int(actual_turns) == turns
@@ -39,6 +40,14 @@ def test_round_and_async_worker_parse_matching_eval_config(tmp_path, round_num, 
         assert (args.fsdp.tp_size, args.fsdp.ep_size, args.fsdp.pp_size) == (1, 1, 1)
         assert args.fsdp.activation_offload == (round_num == 2)
         assert args.actor.gradient_checkpoint == "full"
+        assert args.fsdp.attn_implementation == "te"
+        assert args.train.batch_size == 256 and args.train.micro_batch_size == 1
+        assert args.train.force_on_policy and args.train.partial_rollout_enable
+        assert not args.train.force_sync_mode and args.train.async_queue_size == 1
+        assert args.eval.steps == 10 and args.eval.temperature == 0.6
+        assert args.rollout.temperature == 1.0
+        assert tuple(args.actor.adam.betas) == (0.9, 0.98)
+        assert args.actor.adam.weight_decay == 0.1
         assert (args.data.max_len, args.train.max_steps, args.fsdp.cp_size) == (length, steps, cp)
         assert (args.data.input_key, args.data.label_key) == ("prompt", "task")
         assert args.parallel_startup and args.eval.execution == "async"

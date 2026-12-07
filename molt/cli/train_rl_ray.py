@@ -769,6 +769,7 @@ def main(train_fn=None):
     add_fsdp_args(parser)
     # Optimizer + scheduler + grad clip for the actor ("actor." prefix + lr default 1e-6).
     add_optimizer_args(parser, prefix="actor.", default_adam_lr=1e-6)
+    parser.set_defaults(**{"actor.adam.betas": (0.9, 0.98), "actor.adam.weight_decay": 0.1})
     # Checkpoints; RL separates step cadence from explicit episode/final eval.
     add_ckpt_args(parser, default_ckpt_path="./ckpt/checkpoints_rl_ray")
     parser.add_argument(
@@ -1349,7 +1350,7 @@ def main(train_fn=None):
     )
 
     # Training (loop hyperparameters; optimizer/scheduler/grad-clip are in the shared block above)
-    parser.add_argument("--train.batch_size", type=int, default=128, help="Global training batch size")
+    parser.add_argument("--train.batch_size", type=int, default=256, help="Global training batch size")
     parser.add_argument("--train.micro_batch_size", type=int, default=1, help="batch size per GPU")
     parser.add_argument("--train.max_tokens_per_gpu", type=int, default=16192)
     parser.add_argument("--train.max_epochs", type=int, default=1)
@@ -1884,11 +1885,10 @@ def main(train_fn=None):
                 "--algo.advantage.is_correction_level (token|seq|geo) to correct rollout logprobs during training."
             )
     elif args.train.partial_rollout_enable:
-        # IS is on, so the off-policy tokens are corrected; note only that slime-style MASKING is not.
         print(
             "[Warning] --train.partial_rollout_enable: slime-style off-policy token MASKING "
             "(off_policy_len) is INACTIVE on the HTTP router path — the transport can't observe a "
-            "mid-request weight swap. Per-token IS is correcting those tokens instead."
+            f"mid-request weight swap. IS correction level: {args.algo.advantage.is_correction_level}."
         )
 
     if args.algo.advantage.is_correction_level != "off" and args.rollout.top_p < 1.0:
