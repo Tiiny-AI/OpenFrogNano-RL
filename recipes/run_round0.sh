@@ -7,7 +7,8 @@ MODEL_PATH="${MODEL_PATH:-Qwen/Qwen3.5-4B}"
 TRAIN_DATASET="${TRAIN_DATASET:?Set TRAIN_DATASET to your Round 0 parquet/jsonl prompt dataset}"
 EVAL_DATASET="${EVAL_DATASET:-}"
 OUT_DIR="${OUT_DIR:-./runs/openfrognano-round0}"
-AGENT_PATH="${AGENT_PATH:-examples/python/agents/hermes_swe_rebench.py}"
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+AGENT_PATH="${AGENT_PATH:-$REPO_ROOT/molt/agents/hermes_swe_rebench.py}"
 
 # Cluster layout defaults (adjust to your Ray cluster; e.g. 1 training node + 3 rollout nodes):
 #   Training: 8 GPUs (FSDP2 + CP=2)
@@ -21,22 +22,32 @@ MAX_STEPS="${MAX_STEPS:-100}"
 
 export HERMES_TRAJECTORY_MAX_TURNS="${HERMES_TRAJECTORY_MAX_TURNS:-75}"
 
+EVAL_EXECUTION="${EVAL_EXECUTION:-async}"
 EVAL_ARGS=()
-if [[ -n "${EVAL_DATASET}" ]]; then
-  EVAL_ARGS+=(
-    --eval.dataset "${EVAL_DATASET}"
-    --eval.steps 20
-    --eval.eval_at_start
-    --eval.eval_at_end
-    --eval.pass_k 3
-    --eval.avg_k 3
-    --eval.max_len 131072
-    --eval.max_turns 150
-    --eval.presence_penalty 0.0
-  )
-fi
+case "$EVAL_EXECUTION" in
+  async|sync)
+    : "${EVAL_DATASET:?Set EVAL_DATASET for evaluation, or set EVAL_EXECUTION=off}"
+    EVAL_ARGS=(--eval.execution "$EVAL_EXECUTION" --eval.dataset "$EVAL_DATASET"
+      --eval.steps 20 --eval.eval_at_start --eval.pass_k 3 --eval.avg_k 3
+      --eval.max_len 131072 --eval.max_turns 150 --eval.presence_penalty 0.0)
+    if [[ "$EVAL_EXECUTION" == async ]]; then
+      EVAL_ARGS+=(--eval.async_dir "$OUT_DIR/async-eval" --train.colocate_fsdp_models
+        --ray.fsdp_resource_name "${FSDP_RESOURCE_NAME:-${MOLT_RAY_FSDP_RESOURCE:-frognano_fsdp}}"
+        --ray.vllm_resource_name "${VLLM_RESOURCE_NAME:-${MOLT_RAY_VLLM_RESOURCE:-frognano_rollout}}")
+      if [[ -n "${ASYNC_EVAL_WORKER_CONFIG:-}" ]]; then
+        EVAL_ARGS+=(--eval.async_worker_config "$ASYNC_EVAL_WORKER_CONFIG")
+      else
+        EVAL_ARGS+=(--eval.async_worker_resource "${EVAL_RESOURCE_NAME:-frognano_eval}")
+      fi
+    else
+      EVAL_ARGS+=(--eval.eval_at_end)
+    fi
+    ;;
+  off) ;;
+  *) echo "EVAL_EXECUTION must be async, sync or off" >&2; exit 2 ;;
+esac
 
-"${PYTHON:-python}" -u -m molt.cli.train_rl_ray \
+"${PYTHON:-python}" -u -m molt.cli.train_rl_ray --parallel-startup \
   --actor.model_name_or_path "${MODEL_PATH}" \
   --actor.num_nodes "${ACTOR_NUM_NODES}" \
   --actor.num_gpus_per_node "${ACTOR_GPUS_PER_NODE}" \

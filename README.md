@@ -4,9 +4,9 @@
 [![Dataset](https://img.shields.io/badge/Dataset-Tiiny%2FOpenFrogNano--Tasks-blue)](https://huggingface.co/datasets/Tiiny/OpenFrogNano-Tasks)
 [![License](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
 
-**OpenFrogNano-RL** is the multi-turn agentic reinforcement learning and SFT training engine used to train **OpenFrogNano-4B**, a 4B-parameter open-source coding agent built on `Qwen/Qwen3.5-4B` via **Loop RL** (*OpenFrogNano: Training 4B Coding Agents via Loop RL*, Tiiny AI).
+**OpenFrogNano-RL** trains **OpenFrogNano-4B**, a dense coding agent based on `Qwen/Qwen3.5-4B`, through three rounds of multi-turn reinforcement learning (*OpenFrogNano: Training 4B Coding Agents via Loop RL*, Tiiny AI).
 
-OpenFrogNano-RL builds on an FSDP2 + Ray + vLLM architecture and adds the core algorithmic and systems features required for long-horizon software-engineering RL:
+The official recipes use FSDP2 for training, Ray for distributed execution and vLLM for rollout inference.
 
 - **Binary-TV DPPO (Divergence Proximal Policy Optimization)** with GRPO group-relative advantages ($\delta = 0.2$, $C = 3.0$, $\epsilon = 10^{-6}$), zero KL penalty, zero entropy bonus, and zero-variance group filtering.
 - **Strict truncation-aware reward shaping** (giving `0.0` reward to budget-truncated rollouts, including passing patches, to eliminate length/truncation collapse).
@@ -36,67 +36,73 @@ Trained purely from `Qwen/Qwen3.5-4B` across 3 Loop RL rounds on 794 TaskPilot-s
 ```text
 OpenFrogNano-RL/
 ├── molt/
-│   ├── cli/                 # Entrypoints: train_rl_ray.py, train_rl_ray_parallel.py, train_sft.py
+│   ├── agents/              # Agent interfaces and the Hermes SWE training adapter
+│   ├── cli/                 # RL and SFT launchers and the evaluation service
 │   ├── models/              # FSDP2 Actor/Reference/Critic wrappers & chunked fused log-prob kernels
 │   ├── trainer/
-│   │   ├── algorithm/       # Binary-TV DPPO (frognano.py), GRPO, PPO, OPD advantage/loss modules
+│   │   ├── algorithm/       # Advantage estimators and FrogNano reward shaping
+│   │   ├── fsdp/            # FSDP2 strategy, checkpointing and weight synchronization
 │   │   ├── rollout/         # Multi-turn Ray runner pool, vLLM router gateway, continuous stream
 │   │   ├── vllm/            # Async vLLM engine actors & batched NCCL weight-sync worker extension
 │   │   └── workers/         # PolicyModelActor, ReferenceModelActor, CriticModelActor
-│   └── utils/               # FSDP2 strategy, DCP checkpointing, eval config, logging
-├── examples/
-│   ├── openfrognano/        # 3-round OpenFrogNano Loop RL launch recipes (Round 0 / 1 / 2)
-│   ├── python/agents/       # Multi-turn coding agents (Hermes SWE-rebench / TaskPilot, OpenCode)
-│   └── scripts/             # Quick-start SFT / RL and Slurm reference scripts
-└── tests/unit/              # CPU unit test suite covering DPPO, FrogNano config, fused log-probs, vLLM/placement
+│   └── utils/               # Configuration, evaluation helpers and logging
+├── recipes/                 # Training recipes for OpenFrogNano rounds 0, 1 and 2
+├── dockerfile/              # GPU training image and entrypoint
+└── tests/                   # Unit tests and distributed training checks
 ```
 
 ---
 
 ## Installation
 
-OpenFrogNano-RL targets Python 3.12 with PyTorch (FSDP2), Ray, vLLM, and NeMo AutoModel:
+Install from the repository root with Python 3.12 in your training environment.
 
 ```bash
-pip install -e .
+python -m pip install -e .
 ```
 
-For multi-turn SWE task synthesis, containerized grading (`swe_grader`), and sandbox orchestration (`swe_sandbox`), see the companion repository **OpenFrogNano-TaskPilot**.
+OpenFrogNano-TaskPilot generates the training tasks. The SDK provides the shared SWE grader and sandbox packages. Hosts using prepared images need the SDK sandbox package. The RL package declares it through the `swe` extra.
+
+On a dedicated evaluation host, install RL and OpenFrogNano-Hermes 0.2.0 or later. The `hermes` extra declares this dependency. The RL evaluation service wraps `trajectory_server.service` to coordinate rollout cancellation and Docker cleanup.
 
 ---
 
-For a dedicated Hermes evaluation host, install the matching OpenFrogNano-Hermes checkout (0.2.0 or later) and the RL package. The optional `hermes` extra declares this dependency. The eval service wraps `trajectory_server.service` and waits for the cancelled episode and its Docker cleanup before acknowledging cancellation.
+## Quickstart
 
-## Quickstart: Reproducing OpenFrogNano Loop RL
-
-See [examples/openfrognano/README.md](examples/openfrognano/README.md) for full details on launching the 3-round schedule:
+The three recipes use the same training entry point, `python -m molt.cli.train_rl_ray --parallel-startup`. It starts vLLM and FSDP concurrently. By default, a separate Ray worker evaluates checkpoints asynchronously. Configure the Hermes and scoring endpoints, shared paths and Ray resources before launching. [Recipe setup](recipes/README.md#running-a-round)
 
 ```bash
+export EVAL_DATASET="/path/to/verified/eval.jsonl"
+
 # Round 0: Qwen/Qwen3.5-4B, 64K context, 75 turns, Binary-TV DPPO
 MODEL_PATH="Qwen/Qwen3.5-4B" \
 TRAIN_DATASET="/path/to/round0.jsonl" \
 OUT_DIR="./runs/openfrognano-round0" \
-bash examples/openfrognano/run_round0.sh
+bash recipes/run_round0.sh
 
 # Round 1: Round 0 checkpoint on Round 1 TaskPilot tasks (64K context, 75 turns)
 MODEL_PATH="./runs/openfrognano-round0/hf" \
 TRAIN_DATASET="/path/to/round1.jsonl" \
 OUT_DIR="./runs/openfrognano-round1" \
-bash examples/openfrognano/run_round1.sh
+bash recipes/run_round1.sh
 
 # Round 2: Round 1 checkpoint on Round 2 TaskPilot tasks (96K context, 150 turns, CP=4)
 MODEL_PATH="./runs/openfrognano-round1/hf" \
 TRAIN_DATASET="/path/to/round2.jsonl" \
 OUT_DIR="./runs/openfrognano-round2" \
-bash examples/openfrognano/run_round2.sh
+bash recipes/run_round2.sh
 ```
+
+For inline evaluation, set `EVAL_EXECUTION=sync`. For a training-only run, set `EVAL_EXECUTION=off` and omit `EVAL_DATASET`.
 
 ---
 
 ## Running Unit Tests
 
+GitHub Actions builds the wheel and runs the CPU checks for round recipes, Ray environment forwarding and asynchronous evaluation. To run the full unit suite in a configured training environment:
+
 ```bash
-pytest tests/unit/ -q
+python -m pytest tests/unit/ -q
 ```
 
 ---

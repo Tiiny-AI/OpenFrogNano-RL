@@ -489,10 +489,6 @@ class BaseModel(nn.Module):
             original_moe_shard_placement = moe_parallelizer._moe_shard_placement
             moe_parallelizer._moe_shard_placement = lambda _param: Shard(0)
         try:
-            if not use_hf_model and isinstance(pretrain_or_model, str):
-                from .qwen35_split_expert_adapter import patch_qwen35_split_expert_adapter
-
-                patch_qwen35_split_expert_adapter(pretrain_or_model)
             self.model = ModelCls.from_pretrained(
                 pretrain_or_model,
                 trust_remote_code=True,

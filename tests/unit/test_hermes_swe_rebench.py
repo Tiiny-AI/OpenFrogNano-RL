@@ -3,18 +3,13 @@ import asyncio
 import base64
 import gzip
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-_SPEC = importlib.util.spec_from_file_location(
-    "hermes_swe_rebench", Path(__file__).parents[2] / "examples/python/agents/hermes_swe_rebench.py"
-)
-agent = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(agent)
+from molt.agents import hermes_swe_rebench as agent
 
 
 @pytest.mark.parametrize(

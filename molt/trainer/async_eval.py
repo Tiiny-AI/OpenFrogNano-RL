@@ -16,6 +16,7 @@ import time
 
 
 PIN_DIR = '.molt-eval-pins'
+DEFAULT_ASYNC_STARTUP_TIMEOUT = 1200
 
 
 def shared_directory(path):
@@ -188,6 +189,8 @@ def validate_config(args):
     if getattr(config, 'async_max_pending', 4) < 1:
         raise ValueError('--eval.async_max_pending must be positive')
     import math
+    if getattr(config, 'async_startup_timeout', DEFAULT_ASYNC_STARTUP_TIMEOUT) <= 0:
+        raise ValueError('--eval.async_startup_timeout must be positive')
     timeouts = (getattr(config, 'async_poll_seconds', 2.), getattr(config, 'async_drain_timeout', 120.))
     if any(not math.isfinite(value) or value <= 0 for value in timeouts):
         raise ValueError('Async poll/drain timeouts must be positive')

@@ -218,6 +218,6 @@ def run_worker(args, engines, controller):
     import ray
     resources = owned_resources()
     if resources is not None:
-        state = ray.get(controller.get_startup_state.remote(), timeout=300)
+        state = ray.get(controller.get_startup_state.remote(), timeout=args.eval.async_startup_timeout)
         resources.extend(state['resources'])
     ResidentEvalWorker(args, engines, controller, ray).run()

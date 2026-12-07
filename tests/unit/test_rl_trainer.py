@@ -153,9 +153,14 @@ def _fit_trainer(checkpoint_states=None):
 def test_opd_enables_repetition_detection(monkeypatch, opd_mode, opd_top_k, min_tokens, enable_loss_mask):
     from molt.trainer.rollout import router
 
+    monkeypatch.delenv("MOLT_RUNNER_NODE_IP", raising=False)
     runner_calls = []
 
     class FakeRunnerActor:
+        @classmethod
+        def options(cls):
+            return cls
+
         @staticmethod
         def remote(*args, **kwargs):
             runner_calls.append((args, kwargs))

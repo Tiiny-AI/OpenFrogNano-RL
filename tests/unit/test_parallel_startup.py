@@ -1,7 +1,7 @@
 """Startup barriers and failure handling; no live Ray or GPUs."""
 from types import SimpleNamespace as NS
 import pytest
-from molt.cli import train_rl_ray_parallel as entry
+from molt.cli import train_rl_ray as entry
 
 
 @pytest.fixture(autouse=True)
@@ -54,15 +54,14 @@ def test_entry_cleans_both_branches_on_failure(monkeypatch, exception):
     monkeypatch.setattr(entry, '_train', run)
     monkeypatch.setattr(entry, 'cleanup_resources', lambda r: resources_seen.extend(r))
     with pytest.raises(type(exception)):
-        entry.train(NS(eval=NS(eval_only=False), parallel=NS(
-            startup_timeout=10, serial_startup=False, initial_eval_timeout=20)))
+        entry.train(NS(parallel_startup=True, eval=NS(eval_only=False), parallel=NS(
+            startup_timeout=10, initial_eval_timeout=20)))
     assert resources_seen == [('placement_group', 'vllm'), ('placement_group', 'fsdp')]
 
 
 def test_eval_only_retains_original_path(monkeypatch):
-    from molt.cli import train_rl_ray
-    monkeypatch.setattr(train_rl_ray, 'train', lambda args: 'eval')
-    assert entry.train(NS(eval=NS(eval_only=True))) == 'eval'
+    monkeypatch.setattr(entry, '_train', lambda args: 'eval')
+    assert entry.train(NS(parallel_startup=True, eval=NS(eval_only=True))) == 'eval'
 
 
 def test_sync_connect_is_collective_and_rank_zero_only(monkeypatch):
@@ -129,9 +128,9 @@ def test_full_startup_order_and_failure(monkeypatch, serial, fail, implicit_step
         '--vllm.num_engines', '1', '--vllm.tensor_parallel_size', '4',
         '--vllm.distributed_executor_backend', 'mp', '--train.max_steps', '2'])
     parsed = []
-    main(train_fn=parsed.append, configure_parser=entry.configure_parser)
+    main(train_fn=parsed.append)
     args = parsed[0]
-    args.parallel.serial_startup = serial
+    args.parallel_startup = not serial
     args.parallel.early_initial_eval = early
     args.parallel.early_cpu_init = cpu_early
     args.eval.dataset = 'fixture_eval'
@@ -152,6 +151,8 @@ def test_full_startup_order_and_failure(monkeypatch, serial, fail, implicit_step
         return Ref(name, value)
 
     def get(ref, **kwargs):
+        if isinstance(ref, list):
+            return [get(item) for item in ref]
         events.append('get:' + ref.name)
         if ref.name == fail:
             raise RuntimeError('injected ' + fail)
@@ -184,8 +185,10 @@ def test_full_startup_order_and_failure(monkeypatch, serial, fail, implicit_step
                 pause_generation=NS(remote=pause),
                 resume_generation=NS(remote=lambda: submit('resume')))
     def engines(*a, **kw):
-        assert kw['wait_for_ready'] is False
+        assert kw['wait_for_ready'] == serial
         events.append('create:engine')
+        if serial:
+            get(engine.ready.remote())
         return [engine]
     monkeypatch.setattr(vllm, 'create_vllm_engines', engines)
 
@@ -193,7 +196,7 @@ def test_full_startup_order_and_failure(monkeypatch, serial, fail, implicit_step
         def __init__(self, *a, **kw):
             events.append('create:model')
         def async_init_model_from_pretrained(self, *a, **kw):
-            assert kw['defer_vllm_sync'] is True
+            assert kw['defer_vllm_sync'] == (not serial)
             return [submit('model')]
         def async_run_method(self, method):
             assert method == 'connect_vllm'
@@ -208,6 +211,7 @@ def test_full_startup_order_and_failure(monkeypatch, serial, fail, implicit_step
         return NS(remote=lambda *a, **kw: router_handle)
     monkeypatch.setattr(router, 'VllmRouterActor', NS(options=router_options))
     controller_handle = NS(
+        get_max_steps=NS(remote=lambda: submit('steps', 2)),
         get_startup_state=NS(remote=lambda: submit('controller', {'max_steps': 2, 'resources': []})),
         bind_training_models=NS(remote=lambda *a: submit('training_bound')),
         bind_router_url=NS(remote=lambda *a: submit('router_bound')),
@@ -216,15 +220,17 @@ def test_full_startup_order_and_failure(monkeypatch, serial, fail, implicit_step
         events.append('create:controller')
         assert kwargs.get('defer_training_actor', False) == (cpu_early and not serial)
         return controller_handle
-    monkeypatch.setattr(controller, 'RLTrainer', NS(options=lambda **kw: NS(remote=create_controller)))
+    monkeypatch.setattr(controller, 'RLTrainer', NS(options=lambda **kw: NS(remote=create_controller), remote=create_controller))
+    monkeypatch.setattr(router, 'create_vllm_router', lambda *a, **kw: (router_handle, 'http://router'))
     monkeypatch.setattr(entry, 'run_training_and_finalize', lambda *a: events.append('train'))
+    monkeypatch.setattr(entry, 'cleanup_resources', lambda resources: [])
     if fail:
         with pytest.raises(RuntimeError, match='injected'):
-            entry._train(args, [], entry.StartupClock(10))
+            entry.train(args)
         assert 'submit:sync' not in events and 'train' not in events
     else:
-        entry._train(args, [], entry.StartupClock(10))
-        assert events.index('get:sync') < events.index('train')
+        entry.train(args)
+        assert events.index('get:model' if serial else 'get:sync') < events.index('train')
         if early and not serial:
             assert events.index('submit:early_eval') < events.index('get:model')
             if cpu_early:

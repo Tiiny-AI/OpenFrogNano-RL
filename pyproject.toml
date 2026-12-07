@@ -13,7 +13,7 @@ ignore_whitespace = true  # ignore whitespace for compatibility with the initial
 py_version = 310  # python 3.10 as a target version
 sections = ["FUTURE", "STDLIB", "THIRDPARTY", "FIRSTPARTY", "LOCALFOLDER"]
 default_section = "THIRDPARTY"
-extend_skip = ["setup.py", "docs/source/conf.py"]
+extend_skip = ["setup.py"]
 
 
 [tool.black]
@@ -30,10 +30,7 @@ testpaths = ["./tests"]  # must be an explicit path to avoid importing another "
 # directories to ignore when discovering tests
 norecursedirs = [
     "external",
-    "examples",
-    "docs",
     "scripts",
-    "tools",
     "tutorials",
     "*.egg",
     ".*",

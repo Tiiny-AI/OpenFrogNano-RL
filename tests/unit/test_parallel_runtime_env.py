@@ -1,4 +1,4 @@
-"""Keep both startup entries' Ray environment propagation identical, without Ray/GPU imports."""
+"""Check the training entry point forwards its Ray environment without a GPU cluster."""
 import ast
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -33,30 +33,13 @@ def runtime_env(module, environment):
 @pytest.mark.parametrize("overrides", [
     {},
     {"SWE_SANDBOX_TRAIN_CATALOG": "/run with spaces/prepared-catalog.json",
-     "SYNTHESISED_GRADER_EXEC_TIMEOUT": "360"},
+     "SYNTHESISED_GRADER_EXEC_TIMEOUT": "360", "MOLT_RUNNER_NODE_IP": "192.0.2.10"},
     {"SWE_SANDBOX_TRAIN_CATALOG": "", "SYNTHESISED_GRADER_EXEC_TIMEOUT": ""},
     {"MOLT_RAY_PY_EXECUTABLE": "/run/ray-python", "NCCL_DEBUG": "INFO"},
 ])
-def test_parallel_runtime_environment_matches_serial(overrides):
-    serial = runtime_env("train_rl_ray", overrides)
-    parallel = runtime_env("train_rl_ray_parallel", overrides)
-    assert parallel == serial
-    for name in ("SWE_SANDBOX_TRAIN_CATALOG", "SYNTHESISED_GRADER_EXEC_TIMEOUT"):
-        if overrides.get(name):
-            assert parallel["env_vars"][name] == overrides[name]
-        else:
-            assert name not in parallel["env_vars"]
-
-
-def test_runtime_environment_whitelists_cannot_drift():
-    whitelists = []
-    for module in ("train_rl_ray", "train_rl_ray_parallel"):
-        tree = ast.parse((CLI / (module + ".py")).read_text())
-        whitelists.append(next(
-            {item.value for item in node.iter.elts}
-            for node in ast.walk(tree)
-            if isinstance(node, ast.For) and isinstance(node.iter, ast.Tuple)
-            and all(isinstance(item, ast.Constant) for item in node.iter.elts)
-            and any(item.value == "WANDB_API_KEY" for item in node.iter.elts)
-        ))
-    assert whitelists[0] == whitelists[1]
+def test_training_environment_forwarding(overrides):
+    runtime = runtime_env("train_rl_ray", overrides)
+    assert runtime.get("py_executable") == overrides.get("MOLT_RAY_PY_EXECUTABLE")
+    assert runtime["env_vars"]["NCCL_DEBUG"] == overrides.get("NCCL_DEBUG", "WARN")
+    for name in ("SWE_SANDBOX_TRAIN_CATALOG", "SYNTHESISED_GRADER_EXEC_TIMEOUT", "MOLT_RUNNER_NODE_IP"):
+        assert runtime["env_vars"].get(name) == (overrides.get(name) or None)

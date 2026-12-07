@@ -269,7 +269,6 @@ def test_real_entrypoint_starts_eval_without_waiting_before_model_setup(tmp_path
     import ray
     import molt.utils as utils
     from molt.cli import train_rl_ray as serial
-    from molt.cli import train_rl_ray_parallel as parallel_entry
     from molt.trainer import async_eval_launcher as launcher
     monkeypatch.setattr(sys, 'argv', ['test', '--actor.model_name_or_path', 'fixture',
         '--train.agent_path', 'fixture_agent.py', '--actor.num_nodes', '1', '--actor.num_gpus_per_node', '2',
@@ -277,7 +276,7 @@ def test_real_entrypoint_starts_eval_without_waiting_before_model_setup(tmp_path
         '--train.colocate_fsdp_models', '--vllm.num_engines', '1', '--vllm.tensor_parallel_size', '4',
         '--vllm.distributed_executor_backend', 'mp', '--train.max_steps', '2'])
     parsed = []
-    serial.main(train_fn=parsed.append, configure_parser=parallel_entry.configure_parser)
+    serial.main(train_fn=parsed.append)
     args = parsed[0]
     worker_config = tmp_path / 'worker.json'
     worker_config.write_text(json.dumps({'args': ['--ray.vllm_resource_name', 'nodes:192.0.2.3',
@@ -306,8 +305,6 @@ def test_real_entrypoint_starts_eval_without_waiting_before_model_setup(tmp_path
     monkeypatch.setattr(launcher, 'Popen', spawn)
     monkeypatch.setattr(utils, 'get_strategy', strategy)
     with pytest.raises(BeforeGPU):
-        if parallel:
-            parallel_entry._train(args, [], parallel_entry.StartupClock(10))
-        else:
-            serial.train(args)
+        args.parallel_startup = parallel
+        serial.train(args)
     assert events == ['eval-process-started-not-ready', 'training-model-setup-reached']

@@ -21,11 +21,13 @@ import copy
 import json
 import math
 import os
+import time
 
 from molt.trainer.algorithm.frognano import needs_behavior_logprobs
 from molt.trainer.algorithm.frognano import validate_frognano_config
 
 from molt.trainer.algorithm.experience import get_model_parallel_size
+from molt.trainer.async_eval import DEFAULT_ASYNC_STARTUP_TIMEOUT
 
 
 def _presence_penalty(value: str) -> float:
@@ -58,7 +60,234 @@ def run_training_and_finalize(policy_trainer, actor_model, args):
         ray.get(policy_trainer.close_loggers.remote())
 
 
+def _prepare_max_steps(strategy):
+    from molt.trainer.rl_trainer import prepare_datasets
+    from molt.utils import get_tokenizer
+    args = strategy.args
+    tokenizer = get_tokenizer(args.data.tokenizer_name_or_path or args.actor.model_name_or_path,
+                              None, "left", use_fast=not args.data.disable_fast_tokenizer)
+    return prepare_datasets(strategy, tokenizer)[2]
+
+
+class StartupClock:
+    def __init__(self, timeout):
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("parallel.startup_timeout must be positive")
+        self.started = time.monotonic()
+        self.deadline = self.started + timeout
+
+    def mark(self, stage, **extra):
+        print("[startup] " + json.dumps(dict(stage=stage, elapsed=time.monotonic()-self.started,
+                                            unix_time=time.time(), **extra)), flush=True)
+
+    def remaining(self):
+        value = self.deadline - time.monotonic()
+        if value <= 0:
+            raise TimeoutError("Parallel model startup exceeded its deadline")
+        return value
+
+    def wait_named(self, ray, pending, *, on_stage=None, independent_deadlines=None):
+        """Observe all branches, allowing readiness events to submit dependent work.
+
+        An initial evaluation has its own deadline. Once it is the only pending
+        work, its wait does not consume the remaining model-startup budget.
+        """
+        pending = dict(pending)
+        results = {}
+        independent_deadlines = independent_deadlines if independent_deadlines is not None else {}
+        while pending:
+            started = time.monotonic()
+            timeout = min(independent_deadlines.get(stage, self.deadline) - started
+                          for stage in pending.values())
+            if timeout <= 0:
+                raise TimeoutError("Startup timed out waiting for " + str(sorted(set(pending.values()))))
+            independent_only = all(stage in independent_deadlines for stage in pending.values())
+            try:
+                ready, _ = ray.wait(list(pending), num_returns=1, timeout=timeout)
+            finally:
+                if independent_only:
+                    self.deadline += time.monotonic() - started
+            if not ready:
+                raise TimeoutError("Startup timed out waiting for " + str(sorted(set(pending.values()))))
+            for ref in ready:
+                results[ref] = ray.get(ref)
+                stage = pending.pop(ref)
+                if stage not in pending.values():
+                    self.mark(stage)
+                    if on_stage is not None:
+                        pending.update(on_stage(stage, results) or {})
+        return results
+
+    def wait(self, ray, refs, stage):
+        refs = list(refs)
+        values = self.wait_named(ray, dict.fromkeys(refs, stage))
+        return [values[r] for r in refs]
+
+
+def cleanup_resources(resources):
+    import logging
+    import ray
+    from ray.util.placement_group import remove_placement_group
+    # Only handles/groups created by this invocation. Removing a PG also kills
+    # actors whose constructors failed before handles could be returned.
+    failures = []
+    for kind, handle in reversed(resources):
+        try:
+            if kind == "router":
+                try:
+                    ray.get(handle.shutdown.remote(), timeout=10)
+                finally:
+                    ray.kill(handle, no_restart=True)
+            elif kind == "actor":
+                ray.kill(handle, no_restart=True)
+            elif kind == "task":
+                ray.cancel(handle, force=True)
+            elif kind == "queue":
+                handle.shutdown(force=True)
+            else:
+                remove_placement_group(handle)
+        except Exception as exc:
+            failures.append(f"{kind}: {exc}")
+            logging.getLogger(__name__).exception("Failed to release startup resource %s", kind)
+    return failures
+
+
+def _prepare_controller(args, strategy, actor_model, ref_model, critic_model, vllm_engines,
+                        vllm_ready, fsdp_ready, max_steps, gen_kwargs, resources, clock,
+                        deferred_models=None, prepared_controller=None):
+    """Start the inference branch on vLLM readiness, while observing FSDP failures."""
+    import ray
+    from molt.trainer.rl_trainer import RLTrainer, generator_actor_options, startup_initial_eval_eligible
+    from molt.trainer.rollout.router import VllmRouterActor
+
+    early_eval = args.parallel.early_initial_eval and startup_initial_eval_eligible(args)
+    clock.mark("early_initial_eval_policy", enabled=early_eval)
+    controller = prepared_controller
+    openai_refs = []
+    independent_deadlines = {}
+    models_pending = {"vllm_ready", "fsdp_ready"} if fsdp_ready else set()
+    controller_ready = False
+    router_bound = False
+    eval_submitted = False
+
+    def maybe_evaluate():
+        nonlocal eval_submitted
+        if early_eval and controller_ready and router_bound and not eval_submitted:
+            eval_submitted = True
+            independent_deadlines["initial_eval_ready"] = time.monotonic() + args.parallel.initial_eval_timeout
+            clock.mark("initial_eval_submitted")
+            return {controller.run_initial_evaluation.remote(): "initial_eval_ready"}
+        return {}
+
+    def advance(stage, results):
+        nonlocal controller, openai_refs, controller_ready, router_bound
+        models_pending.discard(stage)
+        if stage in ("vllm_ready", "fsdp_ready") and not models_pending and fsdp_ready:
+            clock.mark("models_ready")
+        if stage == "vllm_ready":
+            openai_refs = [engine.serve_openai.remote() for engine in vllm_engines]
+            return dict.fromkeys(openai_refs, "openai_ready")
+        if stage == "reference_offloaded":
+            # Only the training branch depends on reference memory being freed.
+            # Inference and initial evaluation can already be running.
+            return dict.fromkeys(deferred_models(), "fsdp_ready")
+        if stage == "openai_ready":
+            urls = [results[ref] for ref in openai_refs]
+            # Keep shutdown runnable while ready() is polling a failed backend.
+            # Otherwise cleanup queues behind that blocking RPC and may kill the
+            # supervisor before it can reap its router child.
+            router = VllmRouterActor.options(max_concurrency=2, **generator_actor_options()).remote(
+                urls, policy=getattr(args.vllm, "router_policy", "consistent_hash"))
+            resources.append(("router", router))
+            return {router.ready.remote(): "router_ready"}
+        if stage == "router_ready":
+            router_url = results[phase_refs["router_ready"]]
+            if controller is not None:
+                return {controller.bind_router_url.remote(router_url): "router_bound"}
+            controller = RLTrainer.options(**generator_actor_options()).remote(
+                args.actor.model_name_or_path, strategy, actor_model, ref_model, vllm_engines,
+                critic_model_group=critic_model, router_url=router_url, **gen_kwargs)
+            resources.append(("actor", controller))
+            router_bound = True  # The ordinary constructor passes the ready URL to its runners.
+            return {controller.get_startup_state.remote(): "controller_ready"}
+        if stage == "controller_ready":
+            controller_ready = True
+            state = results[phase_refs["controller_ready"]]
+            resources.extend(state["resources"])
+            if state["max_steps"] != max_steps:
+                raise RuntimeError(f"Dataset step count changed during startup: {max_steps} != {state['max_steps']}")
+            submitted = {}
+            if state.get("trainer_ready") is not None:
+                submitted[state["trainer_ready"]] = "trainer_ready"
+            submitted.update(maybe_evaluate())
+            return submitted
+        if stage == "router_bound":
+            router_bound = True
+            return maybe_evaluate()
+        return {}
+
+    # Resolve single-result phases without assuming Ray's completion order.
+    phase_refs = {}
+
+    def on_stage(stage, results):
+        submitted = advance(stage, results)
+        phase_refs.update({name: ref for ref, name in submitted.items()
+                           if name in ("router_ready", "controller_ready")})
+        return submitted
+
+    fsdp_stage = "reference_offloaded" if deferred_models is not None else "fsdp_ready"
+    pending = {**dict.fromkeys(vllm_ready, "vllm_ready"), **dict.fromkeys(fsdp_ready, fsdp_stage)}
+    if prepared_controller is not None:
+        # Submission order on the same controller ensures training handles are
+        # attached before its resource/ready handoff, without waiting in the driver.
+        pending[controller.bind_training_models.remote(
+            actor_model, ref_model, vllm_engines, critic_model)] = "training_models_bound"
+        state_ref = controller.get_startup_state.remote()
+        pending[state_ref] = "controller_ready"
+        phase_refs["controller_ready"] = state_ref
+    if not vllm_ready:
+        pending.update(on_stage("vllm_ready", {}))
+    clock.wait_named(ray, pending, on_stage=on_stage, independent_deadlines=independent_deadlines)
+    return controller, early_eval
+
+
+def _connect_vllm(actor_model, vllm_engines, clock, *, pause=False):
+    import ray
+    if pause:
+        # Fast eval may have frozen metrics with late requests still running.
+        # Keep those requests/KV intact while worker collective RPCs establish the
+        # sync group; neither drain the tail nor change the frozen metric policy.
+        clock.wait(ray, [engine.pause_generation.remote(clear_cache=False) for engine in vllm_engines],
+                   "inference_paused")
+    clock.wait(ray, actor_model.async_run_method("connect_vllm"), "weight_sync_ready")
+    if pause:
+        clock.wait(ray, [engine.resume_generation.remote() for engine in vllm_engines], "inference_resumed")
+
+
 def train(args):
+    if not getattr(args, "parallel_startup", False) or args.eval.eval_only:
+        return _train(args)
+    clock = StartupClock(args.parallel.startup_timeout)
+    timeout = args.parallel.initial_eval_timeout
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("parallel.initial_eval_timeout must be positive")
+    resources = []
+    failed = False
+    clock.mark("start")
+    try:
+        return _train(args, resources, clock)
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        failures = cleanup_resources(resources)
+        clock.mark("resources_cleanup_requested", failures=failures or [])
+        if failures and not failed:
+            raise RuntimeError("Resource cleanup failed: " + "; ".join(failures))
+
+
+def _train(args, resources=None, clock=None):
+    parallel = clock is not None
     import ray
     from ray.util.placement_group import placement_group
 
@@ -138,6 +367,7 @@ def train(args):
             "SWE_SANDBOX_TRAIN_TARGET",
             "SWE_SANDBOX_EVAL_TARGET",
             "MOLT_GENERATOR_NODE_IP",
+            "MOLT_RUNNER_NODE_IP",
             "MOLT_TRAINER_NODE_IP",
             "SWE_SANDBOX_EVAL_CATALOG",
             "SWE_SANDBOX_TRAIN_CATALOG",
@@ -172,7 +402,7 @@ def train(args):
         ray.init(runtime_env=runtime_env)
 
     from molt.trainer.async_eval_launcher import start_worker
-    async_eval_process = start_worker(args, ray)
+    start_worker(args, ray)
 
     ray_args = getattr(args, "ray", None)
     vllm_role_resource = getattr(ray_args, "vllm_resource_name", None)
@@ -223,6 +453,64 @@ def train(args):
     strategy = get_strategy(args)
     strategy.print(args)
 
+    if parallel and (args.vllm.num_engines or 0) < 1:
+        raise ValueError("--parallel-startup requires at least one vLLM engine")
+    if not args.eval.eval_only:
+        # Configure training model groups
+        # Colocating only affects FSDP models (actor + reference + critic); they
+        # time-slice one shared placement group sized to the actor. vLLM rollout
+        # engines keep their own placement group.
+        pg = None
+        has_ref = (
+            args.algo.advantage.opd_top_k > 0
+            or args.algo.advantage.opd_mode == "full_vocab_reverse_kl"
+            or args.algo.kl.init_coef > 0
+        )
+        has_critic = args.algo.advantage.estimator == "gae"
+        colocate_fsdp_models = args.train.colocate_fsdp_models and (has_ref or has_critic)
+
+        ref_strategy = strategy
+        if has_ref:
+            ref_cp_size = args.ref.cp_size if args.ref.cp_size is not None else args.fsdp.cp_size
+            ref_ep_size = args.ref.ep_size if args.ref.ep_size is not None else args.fsdp.ep_size
+            if ref_cp_size != args.fsdp.cp_size or ref_ep_size != args.fsdp.ep_size:
+                ref_args = copy.deepcopy(args)
+                ref_args.fsdp.cp_size = ref_cp_size
+                ref_args.fsdp.ep_size = ref_ep_size
+                ref_strategy = get_strategy(ref_args)
+                print(
+                    f"[Reference] using TP{ref_args.fsdp.tp_size}/CP{ref_cp_size}/EP{ref_ep_size}; "
+                    f"actor remains TP{args.fsdp.tp_size}/CP{args.fsdp.cp_size}/EP{args.fsdp.ep_size}.",
+                    flush=True,
+                )
+
+        # Fail-fast on GPU over-subscription (covers BOTH paths). vLLM holds num_engines*TP GPUs.
+        # Colocated FSDP models time-slice ONE actor-sized group; otherwise the actor, ref and critic
+        # each claim their own GPUs. If the total exceeds the cluster, placement deadlocks FOREVER
+        # (ray.get(pg.ready()) when colocating, else the actor-group creation) — e.g. a 6-node run left
+        # at the 8-node VLLM_NUM_ENGINES=24 (24*2=48 GPUs leaves 0 for the actor). Error, don't hang.
+        actor_gpus = args.actor.num_nodes * args.actor.num_gpus_per_node
+        model_gpus = (
+            actor_gpus
+            if colocate_fsdp_models
+            else (
+                actor_gpus
+                + (args.ref.num_nodes * args.ref.num_gpus_per_node if has_ref else 0)
+                + (actor_gpus if has_critic else 0)
+            )
+        )
+        vllm_pp = getattr(args.vllm, "pipeline_parallel_size", 1)
+        vllm_dp = getattr(args.vllm, "data_parallel_size", 1)
+        vllm_gpus = args.vllm.num_engines * args.vllm.tensor_parallel_size * vllm_pp * vllm_dp
+        total_gpus = int(ray.cluster_resources().get("GPU", 0))
+        if total_gpus and model_gpus + vllm_gpus > total_gpus:
+            raise RuntimeError(
+                f"GPU over-subscription: FSDP models need {model_gpus} GPUs + vLLM "
+                f"({args.vllm.num_engines} engines x TP{args.vllm.tensor_parallel_size} x PP{vllm_pp} x DP{vllm_dp}) = {vllm_gpus} GPUs = "
+                f"{model_gpus + vllm_gpus} > {total_gpus} cluster GPUs. Lower --vllm.num_engines or add nodes. "
+                f"(Otherwise placement deadlocks forever.)"
+            )
+
     # Init vLLM before actor/ref placement. vLLM's mp backend asks Ray for
     # whole-node bundles (for example 8 GPUs); if actor/ref one-GPU bundles are
     # spread first, they fragment every node and the vLLM placement group can
@@ -268,7 +556,9 @@ def train(args):
             pipeline_parallel_size=getattr(args.vllm, "pipeline_parallel_size", 1),
             data_parallel_size=getattr(args.vllm, "data_parallel_size", 1),
             role_resource_name=vllm_role_resource,
-            startup_resources=eval_owned,
+            startup_resources=resources if parallel else eval_owned,
+            wait_for_ready=not parallel,
+            placement_timeout=clock.remaining() if parallel else None,
         )
         if eval_owned is not None:
             eval_owned.extend(('eval_engine', engine) for engine in vllm_engines)
@@ -279,7 +569,10 @@ def train(args):
     # score a checkpoint and return here without ever creating a policy actor.
     router_url = None
     vllm_router = None  # MUST stay in scope for the whole run — the router actor dies if GC'd
-    if vllm_engines:
+    if parallel:
+        clock.mark("vllm_submitted")
+        vllm_ready = [engine.ready.remote() for engine in vllm_engines]
+    elif vllm_engines:
         from molt.trainer.rollout.router import create_vllm_router
 
         vllm_router, router_url = create_vllm_router(
@@ -317,60 +610,24 @@ def train(args):
         print(f"[eval-only] {ray.get(eval_trainer.run_eval_only.remote())}", flush=True)
         return
 
-    # init actor / reference / critic models
-    # Colocating only affects FSDP models (actor + reference + critic); they
-    # time-slice one shared placement group sized to the actor. vLLM rollout
-    # engines keep their own placement group.
-    pg = None
-    has_ref = (
-        args.algo.advantage.opd_top_k > 0
-        or args.algo.advantage.opd_mode == "full_vocab_reverse_kl"
-        or args.algo.kl.init_coef > 0
-    )
-    has_critic = args.algo.advantage.estimator == "gae"
-    colocate_fsdp_models = args.train.colocate_fsdp_models and (has_ref or has_critic)
+    steps_ref = None
+    if parallel and args.train.max_steps is None:
+        from molt.trainer.rl_trainer import generator_actor_options
+        steps_ref = ray.remote(num_cpus=1)(_prepare_max_steps).options(**generator_actor_options()).remote(strategy)
+        resources.append(("task", steps_ref))
 
-    ref_strategy = strategy
-    if has_ref:
-        ref_cp_size = args.ref.cp_size if args.ref.cp_size is not None else args.fsdp.cp_size
-        ref_ep_size = args.ref.ep_size if args.ref.ep_size is not None else args.fsdp.ep_size
-        if ref_cp_size != args.fsdp.cp_size or ref_ep_size != args.fsdp.ep_size:
-            ref_args = copy.deepcopy(args)
-            ref_args.fsdp.cp_size = ref_cp_size
-            ref_args.fsdp.ep_size = ref_ep_size
-            ref_strategy = get_strategy(ref_args)
-            print(
-                f"[Reference] using TP{ref_args.fsdp.tp_size}/CP{ref_cp_size}/EP{ref_ep_size}; "
-                f"actor remains TP{args.fsdp.tp_size}/CP{args.fsdp.cp_size}/EP{args.fsdp.ep_size}.",
-                flush=True,
-            )
-
-    # Fail-fast on GPU over-subscription (covers BOTH paths). vLLM holds num_engines*TP GPUs.
-    # Colocated FSDP models time-slice ONE actor-sized group; otherwise the actor, ref and critic
-    # each claim their own GPUs. If the total exceeds the cluster, placement deadlocks FOREVER
-    # (ray.get(pg.ready()) when colocating, else the actor-group creation) — e.g. a 6-node run left
-    # at the 8-node VLLM_NUM_ENGINES=24 (24*2=48 GPUs leaves 0 for the actor). Error, don't hang.
-    actor_gpus = args.actor.num_nodes * args.actor.num_gpus_per_node
-    model_gpus = (
-        actor_gpus
-        if colocate_fsdp_models
-        else (
-            actor_gpus
-            + (args.ref.num_nodes * args.ref.num_gpus_per_node if has_ref else 0)
-            + (actor_gpus if has_critic else 0)
-        )
-    )
-    vllm_pp = getattr(args.vllm, "pipeline_parallel_size", 1)
-    vllm_dp = getattr(args.vllm, "data_parallel_size", 1)
-    vllm_gpus = args.vllm.num_engines * args.vllm.tensor_parallel_size * vllm_pp * vllm_dp
-    total_gpus = int(ray.cluster_resources().get("GPU", 0))
-    if total_gpus and model_gpus + vllm_gpus > total_gpus:
-        raise RuntimeError(
-            f"GPU over-subscription: FSDP models need {model_gpus} GPUs + vLLM "
-            f"({args.vllm.num_engines} engines x TP{args.vllm.tensor_parallel_size} x PP{vllm_pp} x DP{vllm_dp}) = {vllm_gpus} GPUs = "
-            f"{model_gpus + vllm_gpus} > {total_gpus} cluster GPUs. Lower --vllm.num_engines or add nodes. "
-            f"(Otherwise placement deadlocks forever.)"
-        )
+    prepared_controller = None
+    if parallel and args.parallel.early_cpu_init:
+        from molt.trainer.rl_trainer import generator_actor_options
+        # No GPU model handles or live endpoint are needed to load dependencies,
+        # prepare the datasets, and construct the rollout runners. The training
+        # side is attached once FSDP actor handles exist; generation remains gated
+        # on binding a ready router below.
+        prepared_controller = RLTrainer.options(**generator_actor_options()).remote(
+            args.actor.model_name_or_path, strategy, None, None, vllm_engines,
+            router_url=None, defer_training_actor=True, **gen_kwargs)
+        resources.append(("actor", prepared_controller))
+        clock.mark("cpu_preparation_submitted")
 
     # Role placement also applies to actor-only recipes (GRPO with KL=0).
     # Otherwise RayActorGroup creates an unlabelled GPU placement group.
@@ -387,7 +644,11 @@ def train(args):
             1,
         )
         pg = placement_group(bundles, strategy=model_placement_strategy())
-        ray.get(pg.ready())
+        if parallel:
+            resources.append(("placement_group", pg))
+            clock.wait(ray, [pg.ready()], "fsdp_placement_ready")
+        else:
+            ray.get(pg.ready())
 
     actor_mp_size = get_model_parallel_size(args)
     ref_mp_size = get_model_parallel_size(ref_strategy.args) if has_ref else None
@@ -399,6 +660,8 @@ def train(args):
         pg=pg,
         num_gpus_per_actor=0.2 if colocate_fsdp_models else 1,
         duplicate_actors=actor_mp_size,
+        startup_timeout=clock.remaining() if parallel else None,
+        startup_resources=resources,
     )
 
     if has_ref:
@@ -409,6 +672,8 @@ def train(args):
             pg=pg,
             num_gpus_per_actor=0.2 if pg else 1,
             duplicate_actors=ref_mp_size,
+            startup_timeout=clock.remaining() if parallel else None,
+            startup_resources=resources,
         )
     else:
         ref_model = None
@@ -425,24 +690,29 @@ def train(args):
             pg=pg,
             num_gpus_per_actor=0.2 if pg else 1,
             duplicate_actors=actor_mp_size,
+            startup_timeout=clock.remaining() if parallel else None,
+            startup_resources=resources,
         )
     else:
         critic_model = None
 
-    # init RL trainer (single controller)
-    policy_trainer = RLTrainer.remote(
-        args.actor.model_name_or_path,
-        strategy,
-        actor_model,
-        ref_model,
-        vllm_engines,
-        critic_model_group=critic_model,
-        router_url=router_url,
-        **gen_kwargs,
-    )
+    if parallel:
+        clock.mark("fsdp_actors_created")
+        max_steps = args.train.max_steps if steps_ref is None else clock.wait(ray, [steps_ref], "dataset_steps_ready")[0]
+    else:
+        policy_trainer = RLTrainer.remote(
+            args.actor.model_name_or_path,
+            strategy,
+            actor_model,
+            ref_model,
+            vllm_engines,
+            critic_model_group=critic_model,
+            router_url=router_url,
+            **gen_kwargs,
+        )
 
-    # training update steps
-    max_steps = ray.get(policy_trainer.get_max_steps.remote())
+        # training update steps
+        max_steps = ray.get(policy_trainer.get_max_steps.remote())
     # The actor's LR scheduler must be sized to the optimizer steps it ACTUALLY takes.
     # With a PPO critic, the actor is frozen for the first `freezing_steps` (critic
     # warmup) and never advances its scheduler then, so sizing it to the full
@@ -450,29 +720,41 @@ def train(args):
     # trains every step, so it keeps the full `max_steps`.
     actor_max_steps = max(1, max_steps - (args.actor.freezing_steps if has_critic else 0))
 
-    # init actor/reference models
+    def initialize_policy():
+        policy_refs = actor_model.async_init_model_from_pretrained(
+            strategy, args.actor.model_name_or_path, actor_max_steps, vllm_engines, defer_vllm_sync=parallel)
+        if critic_model is not None:
+            policy_refs.extend(critic_model.async_init_model_from_pretrained(
+                strategy, args.actor.model_name_or_path, max_steps))
+        return policy_refs
+
     refs = []
+    deferred_models = None
     if ref_model is not None:
         ref_path = args.ref.model_name_or_path or args.actor.model_name_or_path
-        ref_init_refs = ref_model.async_init_model_from_pretrained(ref_strategy, ref_path)
-        if args.ref.offload:
-            # The colocated reference must release GPU memory before Muon creates actor state.
-            ray.get(ref_init_refs)
+        ref_refs = ref_model.async_init_model_from_pretrained(ref_strategy, ref_path)
+        if args.ref.offload and not parallel:
+            ray.get(ref_refs)
         else:
-            refs.extend(ref_init_refs)
-    refs.extend(
-        actor_model.async_init_model_from_pretrained(
-            strategy, args.actor.model_name_or_path, actor_max_steps, vllm_engines
-        )
-    )
-    if critic_model is not None:
-        refs.extend(critic_model.async_init_model_from_pretrained(strategy, args.actor.model_name_or_path, max_steps))
-    ray.get(refs)
+            refs.extend(ref_refs)
+            if args.ref.offload:
+                deferred_models = initialize_policy
+    if deferred_models is None:
+        refs.extend(initialize_policy())
+    if parallel:
+        policy_trainer, early_eval = _prepare_controller(
+            args, strategy, actor_model, ref_model, critic_model, vllm_engines,
+            vllm_ready, refs, max_steps, gen_kwargs, resources, clock,
+            deferred_models=deferred_models, prepared_controller=prepared_controller)
+        _connect_vllm(actor_model, vllm_engines, clock, pause=early_eval)
+        clock.mark("startup_complete")
+    else:
+        ray.get(refs)
 
     run_training_and_finalize(policy_trainer, actor_model, args)
 
 
-def main(train_fn=None, configure_parser=None):
+def main(train_fn=None):
     parser = argparse.ArgumentParser()
     from molt.cli.common_args import (
         add_ckpt_args,
@@ -1212,13 +1494,19 @@ def main(train_fn=None, configure_parser=None):
                         help='Unique per-run durable queue directory, shared with the independent eval worker.')
     parser.add_argument('--eval.async_worker', action='store_true',
                         help='With eval_only, serve the async queue using this process\'s dedicated inference resources.')
-    parser.add_argument('--eval.async_worker_config', default=None,
+    worker_source = parser.add_mutually_exclusive_group()
+    worker_source.add_argument('--eval.async_worker_resource',
+                               help='Start one dedicated eval engine on this Ray role using the training evaluation settings.')
+    worker_source.add_argument('--eval.async_worker_config', default=None,
                         help='JSON with worker CLI args and env; start its dedicated process concurrently with training startup.')
     parser.add_argument('--eval.async_max_pending', type=int, default=4,
                         help='Bound queued models; producer waits at capacity. Running jobs do not count.')
     parser.add_argument('--eval.async_max_trajectories', type=int, default=600,
                         help='Hard cap across seeds/attempts; derives max_inflight_prompts when unset.')
     parser.add_argument('--eval.async_poll_seconds', type=float, default=2.)
+    parser.add_argument('--eval.async_startup_timeout', type=int, default=DEFAULT_ASYNC_STARTUP_TIMEOUT,
+                        help='Seconds to wait for the async eval controller and runners to initialize '
+                             'after inference engines start (default: %(default)s).')
     parser.add_argument('--eval.async_drain_timeout', type=float, default=120.,
                         help='Maximum cancellation/cleanup time before quarantining the eval worker.')
     parser.add_argument('--eval.async_cleanup_hook', default=None,
@@ -1339,8 +1627,17 @@ def main(train_fn=None, configure_parser=None):
     parser.add_argument("--algo.frognano.length_free_tokens", type=int, default=None)
     parser.add_argument("--algo.advantage.grpo_epsilon", type=float, default=None)
 
-    if configure_parser is not None:
-        configure_parser(parser)
+    parser.add_argument("--parallel-startup", action=argparse.BooleanOptionalAction, default=False,
+                        help="Overlap vLLM, FSDP and rollout runner initialization during training.")
+    parser.add_argument("--parallel.startup_timeout", type=float, default=1800,
+                        help="Deadline in seconds for model/controller startup")
+    parser.add_argument("--parallel.early_cpu_init", action=argparse.BooleanOptionalAction, default=True,
+                        help="Prepare controller, datasets and runners while GPU engines initialize")
+    parser.add_argument("--parallel.early_initial_eval", action=argparse.BooleanOptionalAction, default=True,
+                        help="Evaluate unchanged initial HF weights as soon as inference is ready; "
+                             "checkpoint/serial-startup runs retain the ordinary baseline path")
+    parser.add_argument("--parallel.initial_eval_timeout", type=float, default=14400,
+                        help="Separate deadline in seconds for early initial evaluation (default: 4 hours)")
     args = parser.parse_args()
     from molt.utils.config import hierarchize
 

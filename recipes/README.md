@@ -12,28 +12,35 @@ This directory provides launch recipes for **OpenFrogNano-4B** (from `Qwen/Qwen3
 
 ## Required External Services
 
-Multi-turn coding rollouts (`examples/python/agents/hermes_swe_rebench.py`) interact with containerized repository sandboxes and scoring endpoints over HTTP:
+Multi-turn coding rollouts (`molt/agents/hermes_swe_rebench.py`) interact with containerized repository sandboxes and scoring endpoints over HTTP:
 
 - `HERMES_TRAIN_SERVER_URL`: Hermes trajectory execution server for training tasks.
 - `HERMES_EVAL_SERVER_URL`: Hermes trajectory execution server for SWE-bench Verified evaluation.
 - `SYNTHESISED_TASKS_ROOT`: Local/shared directory containing TaskPilot-synthesized task packages.
-- `SYNTHESISED_GRADER_URL`: HTTP grading service for TaskPilot tasks (bundled in `OpenFrogNano-TaskPilot`).
+- `SYNTHESISED_GRADER_URL`: HTTP grading service for TaskPilot tasks (served by `openfrognano-swe-grader[server]`).
 - `SWE_REWARD_SERVER_URL` / `SWE_TRAIN_REWARD_SERVER_URL`: HTTP scoring services for SWE-bench Verified / SWE-rebench.
 
 The adapter consumes solver records with a `prompt` string and a `task` object. For synthetic tasks, `SYNTHESISED_TASKS_ROOT` contains the matching `train.jsonl` and per-task grading files. The flat release Parquet must be materialized into that form with verified source image digests before use.
 
 ## Running a Round
 
-1. Start a Ray cluster spanning your training and rollout nodes (for example, 1 training node with 8 GPUs and 3 rollout nodes with 24 GPUs).
+1. Start a Ray cluster spanning your training and rollout nodes (for example, one 8-GPU training node, three rollout nodes with 24 GPUs in total, and a separate evaluation node).
 2. Export the service URLs and dataset paths, then launch from the Ray head node:
 
 ```bash
 export MODEL_PATH="Qwen/Qwen3.5-4B"
 export TRAIN_DATASET="/path/to/round0/train.jsonl"
-export EVAL_DATASET="/path/to/verified/eval.jsonl"   # optional
+export EVAL_DATASET="/path/to/verified/eval.jsonl"
+export FSDP_RESOURCE_NAME="nodes:192.0.2.1"
+export VLLM_RESOURCE_NAME="nodes:192.0.2.2,192.0.2.3,192.0.2.4"
+export EVAL_RESOURCE_NAME="nodes:192.0.2.5"
 export OUT_DIR="./runs/openfrognano-round0"
 
-bash examples/openfrognano/run_round0.sh
+bash recipes/run_round0.sh
 ```
+
+Replace the example node addresses with your Ray nodes. The recipes default to the Ray resource labels `frognano_fsdp`, `frognano_rollout` and `frognano_eval` when no selectors are supplied. Reserve a separate eval node with at least `VLLM_TP_SIZE` GPUs. The default worker uses one tensor-parallel engine and the same evaluation settings as the producer. After its engines start, the evaluation worker allows 1,200 seconds for the controller and runners to initialize. Use `--eval.async_startup_timeout` to adjust that wait. Model files, the eval dataset and the run directory must be accessible to both drivers. The Verified Hermes and scorer endpoints must support `GET /v1/molt_eval/capabilities` with `cancel_protocol: 1` for the default cancellation policy. For a custom worker layout or environment, set `ASYNC_EVAL_WORKER_CONFIG` to a worker JSON file with `args` and optional `env`.
+
+All three recipes use `--parallel-startup` and queue the initial checkpoint and every twentieth optimizer step under `$OUT_DIR/async-eval`. Use a fresh output directory for each run. Set `EVAL_EXECUTION=sync` for inline evaluation including the final checkpoint, or `EVAL_EXECUTION=off` for training only. Pass `--no-parallel-startup` to initialize the training models serially.
 
 After Round 0 finishes, synthesize Round 1 tasks with **OpenFrogNano-TaskPilot** using the Round 0 checkpoint as the online solver, then launch `run_round1.sh` (and repeat for `run_round2.sh`).

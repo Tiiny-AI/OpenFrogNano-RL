@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 import ray
 
-from molt.cli import train_rl_ray_parallel as entry
+from molt.cli import train_rl_ray as entry
 from molt.trainer import rl_trainer as module
 
 
@@ -162,7 +162,7 @@ def test_owned_queues_and_cpu_actors_are_cleaned_without_touching_foreign_actors
 @pytest.mark.parametrize('timeout', [0, -1, float('nan'), float('inf')])
 def test_invalid_evaluation_timeout_is_rejected_before_resource_creation(timeout):
     with pytest.raises(ValueError, match='initial_eval_timeout'):
-        entry.train(NS(eval=NS(eval_only=False), parallel=NS(startup_timeout=10, initial_eval_timeout=timeout)))
+        entry.train(NS(parallel_startup=True, eval=NS(eval_only=False), parallel=NS(startup_timeout=10, initial_eval_timeout=timeout)))
 
 
 def test_eval_wait_has_separate_deadline_and_preserves_budget_for_sync(monkeypatch):
@@ -200,7 +200,7 @@ def test_initial_eval_overlaps_reference_offload_and_observes_branch_failures(mo
                                                                           prepared, router_first):
     from molt.trainer.rollout import router
     args = config()
-    args.parallel = NS(early_initial_eval=True, serial_startup=False, initial_eval_timeout=100)
+    args.parallel = NS(early_initial_eval=True, initial_eval_timeout=100)
     args.actor.model_name_or_path = 'fixture'
     args.vllm = NS(router_policy='consistent_hash')
     events, resources = [], []

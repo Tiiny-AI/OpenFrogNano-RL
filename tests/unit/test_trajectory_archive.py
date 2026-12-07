@@ -252,12 +252,7 @@ def test_serialization_error_preserves_original_exception(tmp_path, monkeypatch)
 
 
 def test_swe_http_error_captured_before_raise(tmp_path, monkeypatch):
-    import importlib.util
-    from pathlib import Path
-    spec = importlib.util.spec_from_file_location('swe_archive_test',
-        Path(__file__).resolve().parents[2]/'examples/python/agents/hermes_swe_rebench.py')
-    swe = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(swe)
+    from molt.agents import hermes_swe_rebench as swe
     monkeypatch.setenv('MOLT_TRAJECTORY_DIR', str(tmp_path/'trajectories'))
     monkeypatch.setenv('SWE_ROLLOUT_ARTIFACT_ROOT', str(tmp_path/'patches'))
     monkeypatch.setenv('HERMES_TRAIN_SERVER_URL', 'http://hermes')

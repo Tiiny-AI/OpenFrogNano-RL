@@ -379,6 +379,7 @@ class RayActorGroup:
         resources: Dict[str, float] = None,
         num_resources_per_node: int = None,
         startup_timeout: float | None = None,
+        startup_resources: list | None = None,
     ) -> None:
         self._num_nodes = num_nodes
         self._num_gpus_per_node = num_gpus_per_node
@@ -391,14 +392,14 @@ class RayActorGroup:
         self._num_resources_per_node = num_resources_per_node
         self._startup_timeout = startup_timeout
 
-        self._initiate_actors(pg, num_gpus_per_actor)
+        self._initiate_actors(pg, num_gpus_per_actor, startup_resources)
 
     @property
     def effective_num_actors(self) -> int:
         """Number of independent data/forward workers in this model group."""
         return len(self._actor_handlers) // self.duplicate_actors
 
-    def _initiate_actors(self, pg, num_gpus_per_actor):
+    def _initiate_actors(self, pg, num_gpus_per_actor, startup_resources=None):
         world_size = self._num_nodes * self._num_gpus_per_node
 
         # Use placement group to lock resources for models of same type
@@ -411,6 +412,8 @@ class RayActorGroup:
 
             # PACK (not SPREAD) packs the actor's GPUs onto as few nodes as possible.
             pg = placement_group(bundles, strategy="PACK")
+            if startup_resources is not None:
+                startup_resources.append(("placement_group", pg))
 
         # Ray PACK does NOT guarantee bundle index == node order (ray #51117): at
         # >2 nodes Ray can interleave bundle indices across nodes, so rank i -> bundle i
@@ -433,7 +436,10 @@ class RayActorGroup:
                 options["scheduling_strategy"] = PlacementGroupSchedulingStrategy(
                     placement_group=pg, placement_group_bundle_index=bundle_order[rank]
                 )
-            return self.ray_actor_type.options(**options).remote(world_size, rank, master_addr, master_port)
+            actor = self.ray_actor_type.options(**options).remote(world_size, rank, master_addr, master_port)
+            if startup_resources is not None and pg is None:
+                startup_resources.append(("actor", actor))
+            return actor
 
         master_actor = _spawn(0, None, None)
         self._actor_handlers = [master_actor]

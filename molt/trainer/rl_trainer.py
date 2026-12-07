@@ -933,8 +933,10 @@ class GenerateSamplesActor:
             )
             else None
         )
+        # Some deployments keep Docker on the runner host and resolve prepared images locally.
+        runner = AgentRunnerActor.options(**generator_actor_options("MOLT_RUNNER_NODE_IP"))
         agent_runners = [
-            AgentRunnerActor.remote(
+            runner.remote(
                 strategy.args.train.agent_path,
                 router_url,
                 model_path=tokenizer_path,

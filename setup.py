@@ -32,8 +32,8 @@ def _fetch_requirements(path):
     with open(path, "r") as fd:
         reqs = [r.strip() for r in fd.readlines()]
     # Source/editable installs keep the exact git pins (R3 needs that AutoModel commit).
-    # PyPI rejects direct-URL requirements, so the PyPI build (python-package.yml sets
-    # MOLT_PYPI_BUILD=1) swaps nemo-automodel to its release floor and drops dion (no PyPI dist).
+    # PyPI rejects direct-URL requirements, so the PyPI build with
+    # MOLT_PYPI_BUILD=1 swaps nemo-automodel to its release floor and drops dion (no PyPI dist).
     if os.getenv("MOLT_PYPI_BUILD") == "1":
         reqs = [r for r in reqs if "git+" not in r] + ["nemo-automodel>=0.5.0"]
     return reqs
@@ -84,18 +84,13 @@ setup(
     license="Apache-2.0",
     name=_fetch_package_name(),
     version=_fetch_version(),
-    packages=find_packages(
-        exclude=(
-            "data",
-            "docs",
-            "examples",
-        )
-    ),
+    packages=find_packages(include=("molt", "molt.*")),
     description="A simple Ray + vLLM + FSDP2 (AutoTP/EP/CP) stack for SFT and RL.",
     long_description=_fetch_readme(),
     long_description_content_type="text/markdown",
     install_requires=_fetch_requirements("requirements.txt"),
     extras_require={
+        "swe": ["openfrognano-swe-sandbox"],
         "hermes": ["openfrognano-hermes>=0.2.0"],
         "vllm": ["vllm==0.25.1"],
         "vllm_latest": ["vllm>=0.24.0"],
