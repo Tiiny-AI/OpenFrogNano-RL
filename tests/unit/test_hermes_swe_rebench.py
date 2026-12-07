@@ -155,7 +155,7 @@ def test_verified_reward_ignores_strict_training_format(monkeypatch, tmp_path):
 def _run(monkeypatch, tmp_path, reason, raw_score, status="ok", source="SWE-rebench",
          hermes_success=True, patch_export=True, label=None, prompt="fix", urls=None,
          endpoints=None, client_factory=None, max_turns=None, zero_on_truncation=False, policy_ack=None,
-         count_repeated_think_close_turns=None):
+         count_repeated_think_close_turns=None, local_rollout=None):
     settings = {"SWE_ROLLOUT_ARTIFACT_ROOT": str(tmp_path),
                        "HERMES_TRAIN_SERVER_URL": "http://train-hermes",
                        "HERMES_EVAL_SERVER_URL": "http://eval-hermes",
@@ -188,6 +188,8 @@ def _run(monkeypatch, tmp_path, reason, raw_score, status="ok", source="SWE-rebe
                 body = {"status": status, "reason": "test", "reward": raw_score,
                         "instance_id": json["instance_id"], "rollout_id": json["rollout_id"],
                         "patch_sha256": json["patch_sha256"], "artifact_dir": "/grading/test"}
+            elif local_rollout is not None:
+                body = local_rollout(json, export)
             else:
                 body = {"results": [{"task_id": json["tasks"][0]["task_id"], "success": hermes_success,
                                      "end_reason": reason, "metadata": {"patch_export": export} if patch_export else {}}]}
@@ -196,7 +198,8 @@ def _run(monkeypatch, tmp_path, reason, raw_score, status="ok", source="SWE-rebe
             return SimpleNamespace(raise_for_status=lambda: None, json=lambda: body)
 
     monkeypatch.setattr(agent.httpx, "AsyncClient", client_factory or (lambda **kwargs: Client()))
-    default_label = {"task_id": "repo-1", "source": source, "base_commit": "a" * 40,
+    default_label = {"task_id": "repo-1", "environment_id": "fixture-env", "cwd": "/testbed",
+                     "source": source, "base_commit": "a" * 40,
                                  "patch_export": {"command": "export"}, "docker_init_command": "activate",
                                  "docker_image": "test-image"}
     ctx = SimpleNamespace(label=default_label if label is None else label, prompt=prompt, session_id="sid", model_name="policy",
@@ -205,6 +208,37 @@ def _run(monkeypatch, tmp_path, reason, raw_score, status="ok", source="SWE-rebe
                           max_turns=max_turns, zero_reward_on_truncation=zero_on_truncation,
                           count_repeated_think_close_turns=count_repeated_think_close_turns)
     return asyncio.run(agent.SWERebenchAgent().run(ctx)), calls
+
+
+def test_training_request_runs_through_hermes_and_returns_a_scored_patch(monkeypatch, tmp_path):
+    api = pytest.importorskip("trajectory_server").service
+    replies = iter(['<tool_call>{"name":"terminal","arguments":{"command":"pwd"}}</tool_call>', 'Finished.'])
+    def reply(**kwargs):
+        message = SimpleNamespace(content=next(replies), tool_calls=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")],
+                               usage=SimpleNamespace(prompt_tokens=3, completion_tokens=2, total_tokens=5))
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=reply)))
+    registered, dispatched, cleaned = [], [], []
+    monkeypatch.setattr(api, "open_client", lambda cfg: client)
+    monkeypatch.setattr(api, "register_task", lambda task, key: registered.append(key))
+    monkeypatch.setattr(api, "cleanup_task", cleaned.append)
+    def dispatch(name, args, *, task_id, **kwargs):
+        dispatched.append((name, task_id))
+        return '{"output":"/testbed","exit_code":0}'
+    monkeypatch.setattr(api, "dispatch_tool", dispatch)
+
+    def rollout(payload, export):
+        monkeypatch.setattr(api, "export_patch", lambda *args, **kwargs: export)
+        result = api.run_rollouts(payload)
+        assert result["success"], result
+        return result
+
+    result, calls = _run(monkeypatch, tmp_path, "natural_finish", 1.0, local_rollout=rollout)
+    assert registered == cleaned == [calls[0]["tasks"][0]["task_id"]]
+    assert dispatched == [("terminal", registered[0])]
+    assert calls[1]["patch_sha256"] == hashlib.sha256(b"test patch").hexdigest()
+    assert result.reward == result.score == 1.0
 
 
 def test_eval_turn_budget_overrides_only_current_trajectory(monkeypatch, tmp_path):
